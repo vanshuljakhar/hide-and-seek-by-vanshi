@@ -1,0 +1,964 @@
+// Hide and Seek by Vanshi — Unified Multiplayer (SSE+REST) & Local Solo AI Game Engine
+
+import { BOT_ROSTER, getRankInfo } from "./data.js";
+import { loadProfile } from "./storage.js";
+import { renderSyntheticMugshot } from "./oddball.js";
+
+const DEFAULT_ORIGIN = { lat: 28.6139, lng: 77.209 };
+
+export function distanceMeters(a, b) {
+  if (!a || !b) return Infinity;
+  const R = 6371000;
+  const lat1 = (a.lat * Math.PI) / 180;
+  const lat2 = (b.lat * Math.PI) / 180;
+  const dLat = lat2 - lat1;
+  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+
+export function bearingDeg(from, to) {
+  if (!from || !to) return 0;
+  const y = Math.sin(((to.lng - from.lng) * Math.PI) / 180) * Math.cos((to.lat * Math.PI) / 180);
+  const x =
+    Math.cos((from.lat * Math.PI) / 180) * Math.sin((to.lat * Math.PI) / 180) -
+    Math.sin((from.lat * Math.PI) / 180) *
+      Math.cos((to.lat * Math.PI) / 180) *
+      Math.cos(((to.lng - from.lng) * Math.PI) / 180);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+export function offsetMeters(origin, dxM, dyM) {
+  const cosLat = Math.max(0.05, Math.cos((origin.lat * Math.PI) / 180));
+  return {
+    lat: origin.lat + dyM / 111320,
+    lng: origin.lng + dxM / (111320 * cosLat),
+  };
+}
+
+function fnv1a(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+class LocalSoloRoom {
+  constructor(profile, rolePref = "random", origin = DEFAULT_ORIGIN) {
+    this.mode = "solo";
+    this.code = "SOLO";
+    this.hostId = profile.id;
+    this.myId = profile.id;
+    this.status = "lobby";
+    this.seed = `solo-${Date.now()}`;
+    this.center = { ...origin };
+    this.startedAt = null;
+    this.endedAt = null;
+    this.endReason = null;
+    this.finalAt = null;
+    this.rolePreference = rolePref;
+    this.settings = {
+      feel: "intense",
+      blink_mode: "fixed",
+      blink_interval_s: 12,
+      blink_min_s: 15,
+      blink_max_s: 30,
+      blink_duration_s: 5,
+      headstart_s: 12,
+      round_min: 4,
+      radius_m: 180,
+      final_radius_m: 22,
+      stun_s: 10,
+      drain_hp_per_s: 2.5,
+      catch_max_m: 38,
+      powers_on: true,
+      seekers_count: 1,
+    };
+    this.players = new Map();
+    this.events = [];
+    this.nextEventId = 1;
+    this.claims = [];
+    this.catches = [];
+    this.selfies = {};
+    this.winnerIds = [];
+    this.initialRunners = 0;
+    this.lastBlinkIdx = 0;
+    this.sonarPulse = null;
+    this.powers = { nextId: 1, pickups: [], carried: {}, nextSpawnAt: null, strikes: [] };
+
+    const rank = getRankInfo(profile.points).key;
+    this.players.set(profile.id, {
+      id: profile.id,
+      name: profile.name || "Vanshi",
+      avatar: profile.avatar,
+      frame: profile.equippedFrame,
+      bustMove: profile.equippedBust,
+      rank,
+      role: "runner",
+      health: 100,
+      activeAt: null,
+      sonar: 0,
+      disputes: 0,
+      outSince: null,
+      ghost: false,
+      bot: false,
+      catches: 0,
+      caught: false,
+      loc: { ...origin },
+      lastSeen: { ...origin },
+      heading: 0,
+    });
+
+    // Add 5 lively AI bots
+    const shuffledBots = [...BOT_ROSTER].sort(() => Math.random() - 0.5).slice(0, 5);
+    shuffledBots.forEach((name, idx) => {
+      const id = `bot-${idx + 1}`;
+      const loc = offsetMeters(origin, (Math.random() - 0.5) * 40, (Math.random() - 0.5) * 40);
+      this.players.set(id, {
+        id,
+        name,
+        avatar: { preset: (idx * 2 + 1) % 10 },
+        frame: ["standard", "silver", "frame_holo", "frame_neon", "frame_electric"][idx % 5],
+        bustMove: ["drop", "throw", "stamp", "spotlight", "shatter"][idx % 5],
+        rank: ["standard", "silver", "gold"][idx % 3],
+        role: "runner",
+        health: 100,
+        activeAt: null,
+        sonar: 0,
+        disputes: 0,
+        outSince: null,
+        ghost: false,
+        bot: true,
+        catches: 0,
+        caught: false,
+        loc,
+        lastSeen: { ...loc },
+        heading: Math.random() * 360,
+        botCatchCooldown: 0,
+      });
+    });
+
+    this.addEvent("system", "Solo Practice lobby ready! Tap PLAY to start hunting or hiding.");
+  }
+
+  addEvent(kind, message, actorId = null, targetId = null, extra = {}) {
+    this.events.push({ id: this.nextEventId++, kind, message, actorId, targetId, at: Date.now(), ...extra });
+    if (this.events.length > 100) this.events = this.events.slice(-100);
+  }
+
+  addBot() {
+    if (this.players.size >= 12) return;
+    const used = new Set([...this.players.values()].map((p) => p.name));
+    const name = BOT_ROSTER.find((n) => !used.has(n)) || `Bot ${this.players.size}`;
+    const id = `bot-${Date.now().toString(36)}`;
+    const loc = offsetMeters(this.center, (Math.random() - 0.5) * 30, (Math.random() - 0.5) * 30);
+    this.players.set(id, {
+      id,
+      name,
+      avatar: { preset: Math.floor(Math.random() * 10) },
+      frame: "standard",
+      bustMove: "drop",
+      rank: "standard",
+      role: "runner",
+      health: 100,
+      activeAt: null,
+      sonar: 0,
+      disputes: 0,
+      outSince: null,
+      ghost: false,
+      bot: true,
+      catches: 0,
+      caught: false,
+      loc,
+      lastSeen: { ...loc },
+      heading: Math.random() * 360,
+    });
+  }
+
+  removePlayer(targetId) {
+    if (targetId === this.myId) return;
+    this.players.delete(targetId);
+  }
+
+  updateSettings(patch) {
+    Object.assign(this.settings, patch);
+  }
+
+  start(rolePref = "random") {
+    const t = Date.now();
+    this.status = "running";
+    this.startedAt = t;
+    this.endedAt = null;
+    this.endReason = null;
+    this.finalAt = null;
+    this.claims = [];
+    this.catches = [];
+    this.selfies = {};
+    this.winnerIds = [];
+    this.lastBlinkIdx = 0;
+    this.sonarPulse = null;
+    this.powers = {
+      nextId: 1,
+      pickups: [],
+      carried: {},
+      nextSpawnAt: t + this.settings.headstart_s * 1000 + 16000,
+      strikes: [],
+    };
+
+    const all = [...this.players.values()];
+    const seekersCount = Math.min(Math.max(1, this.settings.seekers_count || 1), all.length - 1);
+    const shuffled = [...all].sort(() => Math.random() - 0.5);
+    let seekers;
+    if (rolePref === "seeker") {
+      seekers = [this.players.get(this.myId), ...shuffled.filter((p) => p.id !== this.myId).slice(0, seekersCount - 1)];
+    } else if (rolePref === "runner") {
+      seekers = shuffled.filter((p) => p.id !== this.myId).slice(0, seekersCount);
+    } else {
+      seekers = shuffled.slice(0, seekersCount);
+    }
+    const sSet = new Set(seekers.map((s) => s.id));
+    const huntAt = t + this.settings.headstart_s * 1000;
+
+    for (const p of all) {
+      const isS = sSet.has(p.id);
+      p.role = isS ? "seeker" : "runner";
+      p.health = 100;
+      p.activeAt = isS ? huntAt : null;
+      p.sonar = isS ? 1 : 0;
+      p.disputes = 0;
+      p.outSince = null;
+      p.ghost = false;
+      p.catches = 0;
+      p.caught = false;
+      p.loc = isS
+        ? { ...this.center }
+        : offsetMeters(this.center, (Math.random() - 0.5) * this.settings.radius_m * 0.7, (Math.random() - 0.5) * this.settings.radius_m * 0.7);
+      p.lastSeen = { ...p.loc };
+    }
+    this.initialRunners = all.filter((p) => p.role === "runner").length;
+    this.addEvent("start", `Round started! Seekers: ${seekers.map((s) => s.name).join(", ")}. Head start: ${this.settings.headstart_s}s!`);
+  }
+
+  rematch() {
+    this.status = "lobby";
+    this.startedAt = null;
+    this.endedAt = null;
+    this.endReason = null;
+    this.finalAt = null;
+    this.claims = [];
+    this.catches = [];
+    this.selfies = {};
+    this.winnerIds = [];
+  }
+
+  computeCircle(t) {
+    const s = this.settings;
+    const huntAt = this.startedAt + s.headstart_s * 1000;
+    const stages = 4;
+    const radii = [];
+    for (let i = 0; i <= stages; i++) {
+      radii.push(Math.round(s.radius_m * (s.final_radius_m / s.radius_m) ** (i / stages)));
+    }
+    const stepMs = (s.round_min * 60000) / stages;
+    const holdMs = stepMs * 0.56;
+    const glideMs = stepMs * 0.44;
+    const stageCenter = (idx) => {
+      let c = { ...this.center };
+      for (let i = 1; i <= Math.min(idx, stages); i++) {
+        const ang = ((fnv1a(`${this.seed}:a:${i}`) % 3600) / 3600) * Math.PI * 2;
+        const d = Math.sqrt((fnv1a(`${this.seed}:d:${i}`) % 10000) / 10000) * Math.max(radii[i - 1] - radii[i], 0) * 0.68;
+        c = offsetMeters(c, Math.cos(ang) * d, Math.sin(ang) * d);
+      }
+      return { center: c, radius: radii[Math.min(idx, stages)] };
+    };
+
+    if (t < huntAt) {
+      const cur = stageCenter(0);
+      const nxt = stageCenter(1);
+      return { center: cur.center, radius: cur.radius, nextCenter: nxt.center, nextRadius: nxt.radius, shrinking: false, nextChangeAt: Math.round(huntAt + holdMs) };
+    }
+    const elapsed = t - huntAt;
+    if (elapsed >= stages * stepMs) {
+      const fin = stageCenter(stages);
+      return { center: fin.center, radius: fin.radius, nextCenter: null, nextRadius: null, shrinking: false, nextChangeAt: null };
+    }
+    const st = Math.floor(elapsed / stepMs);
+    const inStep = elapsed - st * stepMs;
+    const cur = stageCenter(st);
+    const nxt = stageCenter(st + 1);
+    if (inStep < holdMs) {
+      return { center: cur.center, radius: cur.radius, nextCenter: nxt.center, nextRadius: nxt.radius, shrinking: false, nextChangeAt: Math.round(huntAt + st * stepMs + holdMs) };
+    }
+    const p = Math.min(1, (inStep - holdMs) / glideMs);
+    return {
+      center: {
+        lat: cur.center.lat + (nxt.center.lat - cur.center.lat) * p,
+        lng: cur.center.lng + (nxt.center.lng - cur.center.lng) * p,
+      },
+      radius: Math.round(cur.radius + (nxt.radius - cur.radius) * p),
+      nextCenter: nxt.center,
+      nextRadius: nxt.radius,
+      shrinking: true,
+      nextChangeAt: Math.round(huntAt + (st + 1) * stepMs),
+    };
+  }
+
+  computeBlink(t) {
+    const s = this.settings;
+    const huntAt = this.startedAt + s.headstart_s * 1000;
+    if (t < huntAt) {
+      return { active: false, index: 0, endsAt: null, nextAt: huntAt + s.blink_interval_s * 1000 };
+    }
+    const stepMs = s.blink_interval_s * 1000;
+    const idx = Math.floor((t - huntAt) / stepMs);
+    const prevAt = huntAt + idx * stepMs;
+    const endsAt = prevAt + s.blink_duration_s * 1000;
+    return {
+      active: idx >= 1 && t < endsAt,
+      index: idx,
+      endsAt: idx >= 1 ? endsAt : null,
+      nextAt: huntAt + (idx + 1) * stepMs,
+    };
+  }
+
+  setMyLocation(loc) {
+    const me = this.players.get(this.myId);
+    if (me) me.loc = { ...loc };
+  }
+
+  triggerSonar() {
+    const me = this.players.get(this.myId);
+    const t = Date.now();
+    if (!me || me.role !== "seeker" || me.sonar < 1 || (me.activeAt && t < me.activeAt)) return;
+    me.sonar -= 1;
+    this.sonarPulse = { by: me.id, byName: me.name, at: t, endsAt: t + 5500 };
+    for (const p of this.players.values()) {
+      if (p.role === "runner" && !p.ghost && p.loc) p.lastSeen = { ...p.loc };
+    }
+    this.addEvent("sonar", `${me.name} triggered SONAR! Runners' locations pinged!`, me.id);
+  }
+
+  collectPickup(pickupId) {
+    const me = this.players.get(this.myId);
+    if (!me || me.role !== "seeker") return;
+    const idx = this.powers.pickups.findIndex((p) => p.id === pickupId);
+    if (idx === -1) return;
+    this.powers.pickups.splice(idx, 1);
+    this.powers.carried[me.id] = (this.powers.carried[me.id] || 0) + 1;
+    this.addEvent("power", `${me.name} picked up a Tactical Missile!`, me.id);
+  }
+
+  fireMissile(targetId) {
+    const me = this.players.get(this.myId);
+    const target = this.players.get(targetId);
+    if (!me || !target || (this.powers.carried[me.id] || 0) < 1) return;
+    this.powers.carried[me.id] -= 1;
+    const t = Date.now();
+    target.health = Math.max(15, target.health - 35);
+    if (target.loc) target.lastSeen = { ...target.loc };
+    this.powers.strikes.push({
+      id: this.powers.nextId++,
+      fromId: me.id,
+      fromName: me.name,
+      targetId: target.id,
+      targetName: target.name,
+      fromLoc: { ...me.loc },
+      toLoc: { ...target.loc },
+      at: t,
+      endsAt: t + 4500,
+    });
+    this.addEvent("power", `${me.name} hit ${target.name} with a Tactical Missile (-35 HP)!`, me.id, target.id);
+  }
+
+  submitClaim(seekerId, runnerId, photo) {
+    const seeker = this.players.get(seekerId);
+    const runner = this.players.get(runnerId);
+    if (!seeker || !runner || runner.role !== "runner") return;
+    const t = Date.now();
+    const claim = {
+      id: `clm-${t}-${Math.random().toString(36).slice(2, 6)}`,
+      caseNo: `VNS-${String(this.catches.length + 1).padStart(3, "0")}`,
+      seekerId,
+      seekerName: seeker.name,
+      runnerId,
+      runnerName: runner.name,
+      photo: photo || renderSyntheticMugshot(runner, `VNS-${String(this.catches.length + 1).padStart(3, "0")}`),
+      status: "pending",
+      createdAt: t,
+      expiresAt: t + 10000,
+      bustMove: seeker.bustMove || "drop",
+      frame: runner.frame || "standard",
+    };
+    this.claims.push(claim);
+    this.addEvent("claim", `${seeker.name} snapped ${runner.name}'s mugshot!`, seekerId, runnerId);
+    if (runner.bot) {
+      this._confirmClaim(claim);
+    }
+  }
+
+  resolveClaim(claimId, decision) {
+    const claim = this.claims.find((c) => c.id === claimId && c.status === "pending");
+    if (!claim) return;
+    const runner = this.players.get(claim.runnerId);
+    if (decision === "dispute" && runner && runner.disputes < 1) {
+      claim.status = "disputed";
+      runner.disputes += 1;
+      this.addEvent("dispute", `${runner.name} disputed the mugshot and escaped!`, runner.id, claim.seekerId);
+      // Push seeker back slightly
+      const seeker = this.players.get(claim.seekerId);
+      if (seeker && seeker.bot) seeker.botCatchCooldown = Date.now() + 9000;
+    } else {
+      this._confirmClaim(claim);
+    }
+  }
+
+  _confirmClaim(claim) {
+    if (claim.status !== "pending") return;
+    const t = Date.now();
+    claim.status = "confirmed";
+    const seeker = this.players.get(claim.seekerId);
+    const runner = this.players.get(claim.runnerId);
+    if (runner) {
+      runner.role = "seeker";
+      runner.health = 0;
+      runner.caught = true;
+      runner.activeAt = t + (this.settings.stun_s || 10) * 1000;
+    }
+    if (seeker) {
+      seeker.sonar += 1;
+      seeker.catches += 1;
+    }
+    const rec = {
+      id: claim.id,
+      caseNo: claim.caseNo,
+      seekerId: claim.seekerId,
+      seekerName: claim.seekerName,
+      runnerId: claim.runnerId,
+      runnerName: claim.runnerName,
+      runnerAvatar: runner?.avatar || {},
+      runnerRank: runner?.rank || "standard",
+      frame: claim.frame,
+      bustMove: claim.bustMove,
+      photo: claim.photo,
+      at: t,
+      optedOut: false,
+    };
+    this.catches.push(rec);
+    this.addEvent("catch", `BUSTED! ${claim.runnerName} was caught by ${claim.seekerName}!`, claim.seekerId, claim.runnerId, { catchId: rec.id });
+    this._checkEnd();
+  }
+
+  sendChat(text, cluePhoto = null) {
+    const me = this.players.get(this.myId);
+    if (!me) return;
+    this.addEvent(cluePhoto ? "clue" : "chat", text || "Shared a 1-time Clue Photo", me.id, null, {
+      senderName: me.name,
+      senderRole: me.role,
+      cluePhoto,
+      clueId: cluePhoto ? `clue-${Date.now()}` : null,
+    });
+  }
+
+  saveSelfie(photo) {
+    this.selfies[this.myId] = photo;
+  }
+
+  toggleOptOut(catchId) {
+    const c = this.catches.find((x) => x.id === catchId && x.runnerId === this.myId);
+    if (c) c.optedOut = !c.optedOut;
+  }
+
+  tick() {
+    if (this.status !== "running") return;
+    const t = Date.now();
+
+    // Auto-confirm expired claims
+    for (const c of this.claims) {
+      if (c.status === "pending" && t >= c.expiresAt) this._confirmClaim(c);
+    }
+    if (this.status !== "running") return;
+
+    const circle = this.computeCircle(t);
+    const blink = this.computeBlink(t);
+    const huntAt = this.startedAt + this.settings.headstart_s * 1000;
+    const endsAt = huntAt + this.settings.round_min * 60000;
+
+    if (blink.active && blink.index !== this.lastBlinkIdx) {
+      this.lastBlinkIdx = blink.index;
+      for (const p of this.players.values()) {
+        if (p.role === "runner" && !p.ghost && p.loc) p.lastSeen = { ...p.loc };
+      }
+      this.addEvent("blink", `BLINK #${blink.index} — All runners flashed on the map!`);
+    }
+
+    // Spawn missiles
+    if (this.settings.powers_on && t >= huntAt && t < endsAt - 30000 && this.powers.nextSpawnAt && t >= this.powers.nextSpawnAt) {
+      if (this.powers.pickups.length < 2) {
+        const ang = Math.random() * Math.PI * 2;
+        const d = (0.18 + Math.random() * 0.56) * circle.radius;
+        this.powers.pickups.push({
+          id: this.powers.nextId++,
+          kind: "missile",
+          loc: offsetMeters(circle.center, Math.cos(ang) * d, Math.sin(ang) * d),
+          spawnedAt: t,
+        });
+      }
+      this.powers.nextSpawnAt = t + 32000;
+    }
+
+    // Smart Bot AI
+    for (const p of this.players.values()) {
+      if (!p.bot || p.ghost || !p.loc) continue;
+      if (p.role === "seeker" && p.activeAt && t < p.activeAt) continue;
+
+      const distCenter = distanceMeters(p.loc, circle.center);
+      if (distCenter > circle.radius * 0.84) {
+        p.heading = bearingDeg(p.loc, circle.center);
+      } else if (p.role === "seeker" && t >= huntAt) {
+        const targets = [...this.players.values()].filter((r) => r.role === "runner" && !r.ghost && r.loc);
+        if (targets.length) {
+          targets.sort((a, b) => distanceMeters(p.loc, a.lastSeen || a.loc) - distanceMeters(p.loc, b.lastSeen || b.loc));
+          const target = targets[0];
+          p.heading = bearingDeg(p.loc, target.lastSeen || target.loc);
+          // Bot seeker catches a runner when close!
+          const dist = distanceMeters(p.loc, target.loc);
+          const hasPending = this.claims.some((c) => c.status === "pending" && c.runnerId === target.id);
+          if (dist <= Math.min(26, this.settings.catch_max_m) && !hasPending && t > (p.botCatchCooldown || 0)) {
+            p.botCatchCooldown = t + 12000;
+            this.submitClaim(p.id, target.id, null);
+          }
+        }
+      } else {
+        // Runner bot evades nearest seeker!
+        const seekers = [...this.players.values()].filter((s) => s.role === "seeker" && !s.ghost && s.loc);
+        const nearSeeker = seekers.sort((a, b) => distanceMeters(p.loc, a.loc) - distanceMeters(p.loc, b.loc))[0];
+        if (nearSeeker && distanceMeters(p.loc, nearSeeker.loc) < 75) {
+          p.heading = (bearingDeg(nearSeeker.loc, p.loc) + (Math.random() - 0.5) * 40 + 360) % 360;
+        } else {
+          p.heading = (p.heading + (Math.random() - 0.5) * 55 + 360) % 360;
+        }
+      }
+
+      const speed = p.role === "seeker" ? 5.6 : 4.4;
+      const rad = ((90 - p.heading) * Math.PI) / 180;
+      p.loc = offsetMeters(p.loc, Math.cos(rad) * speed, Math.sin(rad) * speed);
+    }
+
+    // Zone HP drain
+    if (t >= huntAt) {
+      for (const p of this.players.values()) {
+        if (p.role !== "runner" || p.ghost || !p.loc) continue;
+        if (distanceMeters(p.loc, circle.center) > circle.radius) {
+          if (!p.outSince) p.outSince = t;
+          else if (t - p.outSince >= 10000) {
+            p.health = Math.max(0, p.health - this.settings.drain_hp_per_s);
+            if (p.health <= 0) {
+              p.ghost = true;
+              this.addEvent("out", `${p.name} was eliminated by the zone!`, null, p.id);
+            }
+          }
+        } else {
+          p.outSince = null;
+        }
+      }
+    }
+
+    this._checkEnd();
+  }
+
+  _checkEnd() {
+    if (this.status !== "running") return;
+    const t = Date.now();
+    const endsAt = this.startedAt + this.settings.headstart_s * 1000 + this.settings.round_min * 60000;
+    const runners = [...this.players.values()].filter((p) => p.role === "runner" && !p.ghost);
+    const seekers = [...this.players.values()].filter((p) => p.role === "seeker" && !p.ghost);
+
+    let reason = null;
+    if (!runners.length) reason = "all_caught";
+    else if (t >= endsAt) reason = "time";
+    else if (runners.length === 1 && this.initialRunners >= 2) {
+      if (!this.finalAt) {
+        this.finalAt = t;
+        for (const p of this.players.values()) {
+          if (p.role === "seeker" && !p.ghost) p.activeAt = t;
+        }
+        this.addEvent("final", `FINAL SHOWDOWN! 40s to catch ${runners[0].name}!`, null, runners[0].id);
+        return;
+      }
+      const pending = this.claims.some((c) => c.status === "pending" && c.runnerId === runners[0].id);
+      if (t < this.finalAt + 40000 || pending) return;
+      reason = "last_runner";
+    } else return;
+
+    let winners = runners;
+    if (reason === "all_caught") {
+      const top = Math.max(...[...this.players.values()].map((p) => p.catches), 0);
+      winners = [...this.players.values()].filter((p) => p.catches === top && top > 0);
+      if (!winners.length) winners = seekers.slice(0, 1);
+    }
+    this.status = "ended";
+    this.endedAt = t;
+    this.endReason = reason;
+    this.winnerIds = winners.map((w) => w.id);
+    this.addEvent("end", reason === "all_caught" ? "CASE CLOSED! Every runner caught!" : `Winners: ${winners.map((w) => w.name).join(", ")}!`);
+  }
+
+  snapshot() {
+    const t = Date.now();
+    const running = this.status === "running";
+    const me = this.players.get(this.myId);
+    const circle = running ? this.computeCircle(t) : null;
+    const blink = running ? this.computeBlink(t) : null;
+    const huntAt = this.startedAt ? this.startedAt + this.settings.headstart_s * 1000 : null;
+    const endsAt = huntAt ? huntAt + this.settings.round_min * 60000 : null;
+
+    const players = [...this.players.values()].map((p) => {
+      const isMe = p.id === this.myId;
+      let loc = p.loc;
+      let stale = false;
+      if (running && !isMe && p.role === "runner" && me?.role === "seeker") {
+        if ((blink && blink.active) || this.finalAt) {
+          loc = p.loc;
+        } else {
+          loc = p.lastSeen;
+          stale = true;
+        }
+      }
+      return {
+        ...p,
+        loc,
+        stale,
+        disputesLeft: Math.max(0, 1 - p.disputes),
+        ready: true,
+      };
+    });
+
+    return {
+      isSolo: true,
+      serverTime: t,
+      code: this.code,
+      hostId: this.hostId,
+      status: this.status,
+      settings: { ...this.settings },
+      center: this.center,
+      startedAt: this.startedAt,
+      huntAt,
+      endsAt,
+      endedAt: this.endedAt,
+      endReason: this.endReason,
+      finalAt: this.finalAt,
+      finalEndsAt: this.finalAt ? this.finalAt + 40000 : null,
+      circle,
+      blink,
+      players,
+      me: players.find((p) => p.id === this.myId),
+      events: this.events.slice(-60),
+      claims: this.claims.filter((c) => c.status === "pending"),
+      catches: this.catches,
+      selfies: { ...this.selfies },
+      winnerIds: this.winnerIds,
+      sonarPulse: this.sonarPulse && t < this.sonarPulse.endsAt ? this.sonarPulse : null,
+      powers: {
+        on: !!this.settings.powers_on,
+        pickups: me?.role === "seeker" ? this.powers.pickups : [],
+        carried: this.powers.carried[this.myId] || 0,
+        strikes: this.powers.strikes.filter((s) => t < s.endsAt),
+      },
+    };
+  }
+}
+
+export class GameClient {
+  constructor(onUpdate) {
+    this.onUpdate = onUpdate;
+    this.mode = null; // "remote" | "solo"
+    this.code = null;
+    this.snap = null;
+    this.sse = null;
+    this.solo = null;
+    this.soloTimer = null;
+    this.geoWatch = null;
+    this.lastGps = null;
+    this.manualMove = false;
+  }
+
+  _profilePayload() {
+    const p = loadProfile();
+    return {
+      playerId: p.id,
+      name: p.name || "Player",
+      avatar: p.avatar,
+      frame: p.equippedFrame,
+      bustMove: p.equippedBust,
+      rank: getRankInfo(p.points).key,
+      loc: this.lastGps,
+    };
+  }
+
+  _apiBase() {
+    const u = (loadProfile().prefs?.serverUrl || "").trim().replace(/\/+$/, "");
+    return u;
+  }
+
+  async _api(path, body = null) {
+    const url = `${this._apiBase()}${path}`;
+    const res = await fetch(url, {
+      method: body ? "POST" : "GET",
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  startGps() {
+    if (this.geoWatch !== null || !navigator.geolocation) return;
+    try {
+      this.geoWatch = navigator.geolocation.watchPosition(
+        (pos) => {
+          this.lastGps = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          if (!this.manualMove && this.code) {
+            this.pushLocation(this.lastGps, pos.coords.heading || 0);
+          }
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 3000, timeout: 8000 }
+      );
+    } catch {}
+  }
+
+  stopGps() {
+    if (this.geoWatch !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(this.geoWatch);
+      this.geoWatch = null;
+    }
+  }
+
+  async createRemoteLobby() {
+    this.disconnect();
+    this.startGps();
+    const snap = await this._api("/api/rooms", this._profilePayload());
+    this.mode = "remote";
+    this.code = snap.code;
+    this._emit(snap);
+    this._connectSse(snap.code);
+    return snap;
+  }
+
+  async joinRemoteLobby(code) {
+    this.disconnect();
+    this.startGps();
+    const clean = code.trim().toUpperCase();
+    const snap = await this._api(`/api/rooms/${clean}/join`, this._profilePayload());
+    this.mode = "remote";
+    this.code = snap.code;
+    this._emit(snap);
+    this._connectSse(snap.code);
+    return snap;
+  }
+
+  startSoloPractice(rolePref = "random") {
+    this.disconnect();
+    this.mode = "solo";
+    this.manualMove = true;
+    const p = loadProfile();
+    this.solo = new LocalSoloRoom(p, rolePref, this.lastGps || DEFAULT_ORIGIN);
+    this.code = "SOLO";
+    this._emit(this.solo.snapshot());
+    this.soloTimer = setInterval(() => {
+      if (!this.solo) return;
+      this.solo.tick();
+      this._emit(this.solo.snapshot());
+    }, 900);
+    return this.snap;
+  }
+
+  _connectSse(code) {
+    if (this.sse) this.sse.close();
+    const p = loadProfile();
+    this.sse = new EventSource(`${this._apiBase()}/api/rooms/${code}/stream?playerId=${encodeURIComponent(p.id)}`);
+    this.sse.onmessage = (ev) => {
+      try {
+        this._emit(JSON.parse(ev.data));
+      } catch {}
+    };
+  }
+
+  _emit(snap) {
+    this.snap = snap;
+    if (this.onUpdate) this.onUpdate(snap);
+  }
+
+  async addBot() {
+    if (this.mode === "solo") {
+      this.solo.addBot();
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    const snap = await this._api(`/api/rooms/${this.code}/bot`, { playerId: loadProfile().id });
+    this._emit(snap);
+  }
+
+  async kickPlayer(targetId) {
+    if (this.mode === "solo") {
+      this.solo.removePlayer(targetId);
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    const snap = await this._api(`/api/rooms/${this.code}/leave`, { playerId: loadProfile().id, targetId });
+    if (snap && snap.code) this._emit(snap);
+  }
+
+  async updateSettings(settings) {
+    if (this.mode === "solo") {
+      this.solo.updateSettings(settings);
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    const snap = await this._api(`/api/rooms/${this.code}/settings`, { playerId: loadProfile().id, settings });
+    this._emit(snap);
+  }
+
+  async startRound(rolePreference = "random") {
+    if (this.mode === "solo") {
+      this.solo.start(rolePreference);
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    const snap = await this._api(`/api/rooms/${this.code}/start`, { playerId: loadProfile().id, rolePreference });
+    this._emit(snap);
+  }
+
+  async rematch() {
+    if (this.mode === "solo") {
+      this.solo.rematch();
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    const snap = await this._api(`/api/rooms/${this.code}/rematch`, { playerId: loadProfile().id });
+    this._emit(snap);
+  }
+
+  async pushLocation(loc, heading = 0) {
+    if (!loc || !this.code) return;
+    if (this.mode === "solo") {
+      this.solo.setMyLocation(loc);
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    await this._api(`/api/rooms/${this.code}/loc`, {
+      playerId: loadProfile().id,
+      lat: loc.lat,
+      lng: loc.lng,
+      heading,
+    }).catch(() => {});
+  }
+
+  async triggerSonar() {
+    if (this.mode === "solo") {
+      this.solo.triggerSonar();
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    const snap = await this._api(`/api/rooms/${this.code}/sonar`, { playerId: loadProfile().id });
+    this._emit(snap);
+  }
+
+  async collectPickup(pickupId) {
+    if (this.mode === "solo") {
+      this.solo.collectPickup(pickupId);
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    const snap = await this._api(`/api/rooms/${this.code}/pickup`, { playerId: loadProfile().id, pickupId });
+    this._emit(snap);
+  }
+
+  async fireMissile(targetId) {
+    if (this.mode === "solo") {
+      this.solo.fireMissile(targetId);
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    const snap = await this._api(`/api/rooms/${this.code}/missile`, { playerId: loadProfile().id, targetId });
+    this._emit(snap);
+  }
+
+  async submitClaim(runnerId, photo) {
+    const myId = loadProfile().id;
+    if (this.mode === "solo") {
+      this.solo.submitClaim(myId, runnerId, photo);
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    const snap = await this._api(`/api/rooms/${this.code}/claim`, { playerId: myId, runnerId, photo });
+    this._emit(snap);
+  }
+
+  async resolveClaim(claimId, decision) {
+    if (this.mode === "solo") {
+      this.solo.resolveClaim(claimId, decision);
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    const snap = await this._api(`/api/rooms/${this.code}/resolve-claim`, {
+      playerId: loadProfile().id,
+      claimId,
+      decision,
+    });
+    this._emit(snap);
+  }
+
+  async sendChat(text, cluePhoto = null) {
+    if (this.mode === "solo") {
+      this.solo.sendChat(text, cluePhoto);
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    await this._api(`/api/rooms/${this.code}/chat`, { playerId: loadProfile().id, text, cluePhoto });
+  }
+
+  async saveSelfie(photo) {
+    if (this.mode === "solo") {
+      this.solo.saveSelfie(photo);
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    await this._api(`/api/rooms/${this.code}/selfie`, { playerId: loadProfile().id, photo });
+  }
+
+  async toggleOptOut(catchId) {
+    if (this.mode === "solo") {
+      this.solo.toggleOptOut(catchId);
+      this._emit(this.solo.snapshot());
+      return;
+    }
+    await this._api(`/api/rooms/${this.code}/optout`, { playerId: loadProfile().id, catchId });
+  }
+
+  async leave() {
+    if (this.mode === "remote" && this.code) {
+      await this._api(`/api/rooms/${this.code}/leave`, { playerId: loadProfile().id }).catch(() => {});
+    }
+    this.disconnect();
+  }
+
+  disconnect() {
+    if (this.sse) {
+      this.sse.close();
+      this.sse = null;
+    }
+    if (this.soloTimer) {
+      clearInterval(this.soloTimer);
+      this.soloTimer = null;
+    }
+    this.solo = null;
+    this.mode = null;
+    this.code = null;
+    this.snap = null;
+    this.manualMove = false;
+  }
+}

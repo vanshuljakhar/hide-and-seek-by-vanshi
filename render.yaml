@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: hide-and-seek-by-vanshi
+    runtime: python
+    plan: free
+    buildCommand: echo "No dependencies needed"
+    startCommand: python server.py
+    healthCheckPath: /api/health
+    autoDeploy: true

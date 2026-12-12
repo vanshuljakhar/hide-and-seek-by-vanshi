@@ -1,0 +1,1 @@
+# Zero external Python dependencies — Hide and Seek by Vanshi uses Python 3 standard library only.

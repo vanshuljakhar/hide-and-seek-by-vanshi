@@ -1,0 +1,8 @@
+build-apk/
+android/android.jar
+vanshi-release.keystore
+HideAndSeekByVanshi.apk
+*.idsig
+__pycache__/
+*.pyc
+.DS_Store
