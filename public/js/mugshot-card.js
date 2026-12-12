@@ -1,4 +1,4 @@
-// Hide and Seek by Vanshi — High-DPI 3D Tiltable Canvas Mugshot Card Renderer (All 14 Frames)
+// Hide and Seek by Vanshi — High-DPI 3D Tiltable Canvas Mugshot Card Renderer (20 Animated Frames + Battery Optimized)
 
 import { MUGSHOT_FRAMES } from "./data.js";
 
@@ -31,7 +31,6 @@ export function drawMugshotCard(canvas, opts) {
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, W, H);
 
-  // Outer card frame gradient
   const grad = ctx.createLinearGradient(0, 0, W, H);
   frame.metal.forEach((c, idx) => {
     grad.addColorStop(idx / Math.max(1, frame.metal.length - 1), c);
@@ -44,15 +43,13 @@ export function drawMugshotCard(canvas, opts) {
   ctx.strokeStyle = "rgba(0,0,0,0.65)";
   ctx.stroke();
 
-  // Inner metallic border
   roundRect(ctx, 14, 14, W - 28, H - 28, 14);
   ctx.strokeStyle = frame.accent || "#c8f963";
-  ctx.globalAlpha = 0.45;
+  ctx.globalAlpha = 0.5;
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.globalAlpha = 1;
 
-  // Photo viewport
   const px = 22;
   const py = 24;
   const pw = W - 44;
@@ -61,7 +58,6 @@ export function drawMugshotCard(canvas, opts) {
   roundRect(ctx, px, py, pw, ph, 12);
   ctx.clip();
 
-  // Photo background
   const pbg = ctx.createRadialGradient(W / 2, py + ph * 0.48, 12, W / 2, py + ph * 0.5, pw * 0.8);
   pbg.addColorStop(0, "#293545");
   pbg.addColorStop(1, "#0d131c");
@@ -74,7 +70,6 @@ export function drawMugshotCard(canvas, opts) {
     const dh = photoImg.naturalHeight * scale;
     ctx.drawImage(photoImg, px + (pw - dw) / 2, py + (ph - dh) / 2, dw, dh);
   } else {
-    // Stylized placeholder silhouette
     ctx.fillStyle = "rgba(200,249,99,0.16)";
     ctx.beginPath();
     ctx.arc(W / 2, py + ph * 0.42, pw * 0.22, 0, Math.PI * 2);
@@ -84,15 +79,104 @@ export function drawMugshotCard(canvas, opts) {
     ctx.fill();
   }
 
-  // Height ruler lines on left edge
-  ctx.fillStyle = "rgba(242,245,248,0.58)";
+  // Height ruler lines
+  ctx.fillStyle = "rgba(242,245,248,0.55)";
   for (let y = py + 24; y < py + ph - 24; y += 20) {
     const big = (y - py) % 40 === 24;
     ctx.fillRect(px, y, big ? 20 : 11, 2);
   }
 
-  // Special animated frame overlays inside photo
-  if (frame.id === "frame_bars") {
+  // Special animated frame overlays
+  if (frame.id === "frame_vanshi") {
+    // Sweeping Vanshi radar cone + neon viewfinder corners
+    const cx = px + pw / 2;
+    const cy = py + ph / 2;
+    const ang = t * 1.9;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(ang);
+    const rg = ctx.createLinearGradient(0, 0, pw * 0.48, 0);
+    rg.addColorStop(0, "rgba(200,249,99,0.28)");
+    rg.addColorStop(1, "rgba(200,249,99,0)");
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, pw * 0.55, 0, 0.75);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = "#c8f963";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(px + 8, py + 8, pw - 16, ph - 16);
+  } else if (frame.id === "frame_disco") {
+    // Funky flashing mirrorball party squares & sparkles
+    const cols = ["#ff2bd6", "#ffe91f", "#35f0ff", "#c8f963"];
+    for (let i = 0; i < 8; i++) {
+      const sx = px + 26 + ((i * 53) % (pw - 52));
+      const sy = py + 24 + ((i * 71) % (ph - 48));
+      const pulse = (Math.sin(t * 5 + i * 1.3) + 1) * 0.5;
+      ctx.fillStyle = cols[i % cols.length];
+      ctx.globalAlpha = 0.25 + pulse * 0.65;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 4 + pulse * 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  } else if (frame.id === "frame_vapor") {
+    // Retro sunset scanlines + magenta/cyan grid horizon
+    ctx.fillStyle = "rgba(255,94,179,0.12)";
+    for (let y = py; y < py + ph; y += 8) ctx.fillRect(px, y, pw, 2);
+    ctx.strokeStyle = "rgba(38,230,255,0.45)";
+    ctx.lineWidth = 1.5;
+    for (let i = 1; i < 6; i++) {
+      const gy = py + ph - i * 16 + ((t * 18) % 16);
+      ctx.beginPath();
+      ctx.moveTo(px, gy);
+      ctx.lineTo(px + pw, gy);
+      ctx.stroke();
+    }
+  } else if (frame.id === "frame_graffiti") {
+    // Vibrant spray splatters in corners
+    const splats = [[px + 26, py + 28, "#c8f963", 18], [px + pw - 28, py + ph - 32, "#ff8a1f", 22], [px + pw - 34, py + 44, "#ff2bd6", 14], [px + 34, py + ph - 44, "#35f0ff", 16]];
+    for (const [sx, sy, col, r] of splats) {
+      ctx.fillStyle = col;
+      ctx.globalAlpha = 0.72;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.arc(sx + r * 0.7, sy - r * 0.5, r * 0.38, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  } else if (frame.id === "frame_cyber") {
+    // Cyber HUD corner ticks + sweeping horizontal scanner
+    const scanY = py + ((t * 95) % ph);
+    ctx.fillStyle = "rgba(53,240,255,0.38)";
+    ctx.fillRect(px, scanY, pw, 3);
+    ctx.strokeStyle = "#35f0ff";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(px + 10, py + 10, pw - 20, ph - 20);
+  } else if (frame.id === "frame_galaxy") {
+    // Twinkling stars + shooting star
+    for (let i = 0; i < 14; i++) {
+      const sx = px + ((i * 83 + 17) % pw);
+      const sy = py + ((i * 59 + 11) % ph);
+      ctx.fillStyle = i % 3 === 0 ? "#7ff8ff" : "#ffffff";
+      ctx.globalAlpha = 0.35 + ((Math.sin(t * 3 + i) + 1) * 0.3);
+      ctx.beginPath();
+      ctx.arc(sx, sy, i % 4 === 0 ? 3 : 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const mx = px + ((t * 140) % (pw + 80)) - 40;
+    const my = py + 55 + ((t * 50) % 140);
+    ctx.globalAlpha = 0.75;
+    ctx.strokeStyle = "#d8a8ff";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(mx, my);
+    ctx.lineTo(mx - 34, my - 14);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  } else if (frame.id === "frame_bars") {
     for (let x = px + 34; x < px + pw - 20; x += 46) {
       const bgGrad = ctx.createLinearGradient(x, 0, x + 12, 0);
       bgGrad.addColorStop(0, "#232930");
@@ -127,7 +211,7 @@ export function drawMugshotCard(canvas, opts) {
     ctx.fillStyle = "#9dff4a";
     for (let i = 0; i < 6; i++) {
       const dx = px + 26 + i * ((pw - 52) / 5);
-      const dropLen = 22 + ((Math.sin(t * 2 + i * 1.7) + 1) * 16);
+      const dropLen = 22 + (Math.sin(t * 2 + i * 1.7) + 1) * 16;
       roundRect(ctx, dx - 7, py - 6, 14, dropLen, 7);
       ctx.fill();
     }
@@ -158,12 +242,9 @@ export function drawMugshotCard(canvas, opts) {
     ctx.strokeStyle = "rgba(232,244,255,0.75)";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(px + pw * 0.78, py + ph * 0.22);
-    ctx.lineTo(px + pw, py + ph * 0.08);
-    ctx.moveTo(px + pw * 0.78, py + ph * 0.22);
-    ctx.lineTo(px + pw * 0.56, py);
-    ctx.moveTo(px + pw * 0.78, py + ph * 0.22);
-    ctx.lineTo(px + pw * 0.94, py + ph * 0.55);
+    ctx.moveTo(px + pw * 0.78, py + ph * 0.22); ctx.lineTo(px + pw, py + ph * 0.08);
+    ctx.moveTo(px + pw * 0.78, py + ph * 0.22); ctx.lineTo(px + pw * 0.56, py);
+    ctx.moveTo(px + pw * 0.78, py + ph * 0.22); ctx.lineTo(px + pw * 0.94, py + ph * 0.55);
     ctx.stroke();
   } else if (frame.id === "frame_bats") {
     ctx.fillStyle = "#d6b4ff";
@@ -200,8 +281,8 @@ export function drawMugshotCard(canvas, opts) {
     }
   }
 
-  // Case number top right
-  ctx.fillStyle = "rgba(10,14,20,0.72)";
+  // Case tag
+  ctx.fillStyle = "rgba(10,14,20,0.74)";
   roundRect(ctx, px + pw - 92, py + 10, 82, 24, 6);
   ctx.fill();
   ctx.fillStyle = "#f2f5f8";
@@ -209,13 +290,12 @@ export function drawMugshotCard(canvas, opts) {
   ctx.textAlign = "center";
   ctx.fillText(caseNo, px + pw - 51, py + 27);
 
-  // Diagonal Stamp (BUSTED / ESCAPED / WINNER)
   if (stamp) {
     ctx.save();
     ctx.translate(W / 2, py + ph * 0.78);
     ctx.rotate(-0.17);
     const stampCol = stamp === "ESCAPED" || stamp === "WINNER" ? "#c8f963" : (frame.stamp || "#ff5a4e");
-    ctx.fillStyle = "rgba(10,14,20,0.76)";
+    ctx.fillStyle = "rgba(10,14,20,0.78)";
     roundRect(ctx, -104, -30, 208, 56, 10);
     ctx.fill();
     ctx.lineWidth = 5;
@@ -228,9 +308,8 @@ export function drawMugshotCard(canvas, opts) {
     ctx.restore();
   }
 
-  ctx.restore(); // end photo clip
+  ctx.restore();
 
-  // Foil sheen across card
   if (frame.foil) {
     const pos = ((t * 0.4 + tiltX * 0.5 + 2) % 2) - 0.5;
     const sheen = ctx.createLinearGradient(W * pos, 0, W * (pos + 0.5), H);
@@ -242,17 +321,14 @@ export function drawMugshotCard(canvas, opts) {
     ctx.fill();
   }
 
-  // Footer placard
-  const darkFooter = ["standard", "frame_neon", "frame_tape", "frame_toxic", "frame_electric", "frame_bats", "frame_shattered", "frame_spotlight", "frame_laser"].includes(frame.id);
-  const titleColor = darkFooter ? "#f2f5f8" : "#0a0e14";
-  const subColor = darkFooter ? "#b3bfcc" : "#3a4757";
-
-  ctx.fillStyle = titleColor;
+  const lightFrames = ["silver", "gold", "frame_holo", "frame_bars", "frame_flash", "frame_disco"];
+  const darkFooter = !lightFrames.includes(frame.id);
+  ctx.fillStyle = darkFooter ? "#f2f5f8" : "#0a0e14";
   ctx.font = "900 32px 'Barlow Condensed', sans-serif";
   ctx.textAlign = "left";
   ctx.fillText(name.toUpperCase().slice(0, 18), 24, py + ph + 38);
 
-  ctx.fillStyle = subColor;
+  ctx.fillStyle = darkFooter ? "#b3bfcc" : "#25303d";
   ctx.font = "600 15px Inter, sans-serif";
   ctx.fillText(subtitle.slice(0, 32), 24, py + ph + 62);
 
@@ -280,6 +356,7 @@ export function mountAnimatedMugshotCard(container, opts) {
   let tiltX = 0;
   let tiltY = 0;
   let alive = true;
+  let rafId = 0;
   const start = performance.now();
 
   const onMove = (ev) => {
@@ -301,21 +378,18 @@ export function mountAnimatedMugshotCard(container, opts) {
 
   function frameLoop(now) {
     if (!alive || !canvas.isConnected) return;
-    drawMugshotCard(canvas, {
-      ...opts,
-      photoImg,
-      t: (now - start) / 1000,
-      tiltX,
-      tiltY,
-    });
-    requestAnimationFrame(frameLoop);
+    if (!document.hidden) {
+      drawMugshotCard(canvas, { ...opts, photoImg, t: (now - start) / 1000, tiltX, tiltY });
+    }
+    rafId = requestAnimationFrame(frameLoop);
   }
-  requestAnimationFrame(frameLoop);
+  rafId = requestAnimationFrame(frameLoop);
 
   return {
     canvas,
     destroy() {
       alive = false;
+      cancelAnimationFrame(rafId);
       container.removeEventListener("pointermove", onMove);
       container.removeEventListener("pointerleave", onLeave);
     },

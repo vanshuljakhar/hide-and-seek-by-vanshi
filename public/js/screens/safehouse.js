@@ -1,4 +1,4 @@
-// Hide and Seek by Vanshi — Safehouse Home Screen (No Rescue, No Case File, No Community/Global Chat)
+// Hide and Seek by Vanshi — Safehouse Home Screen
 
 import { APP_SHORT, APP_BYLINE, SAFEHOUSE_QUIPS, RANK_TIERS, MAX_RANK_POINTS, getRankInfo } from "../data.js";
 import { loadProfile, loadMugshotWall } from "../storage.js";
@@ -258,15 +258,15 @@ export function openHowToPlayModal() {
           <button type="button" class="sheet-close" id="help-close">✕</button>
         </div>
         <div class="sheet-scroll">
-          <p class="small" style="color:var(--lime);font-weight:700">Hide and Seek by Vanshi — Real-world radar hide &amp; seek with mugshot catches!</p>
+          <p class="small" style="color:var(--lime);font-weight:700">Hide and Seek by Vanshi — Real-world radar hide &amp; seek with funky Oddball skins &amp; mugshot catches!</p>
           <ol class="guide-list">
             <li><b>Gather the Crew:</b> Host a lobby and share the 6-letter code or QR code, or try <b>Solo vs Bots</b> anytime.</li>
             <li><b>Head Start:</b> Seekers are chosen at random and locked while Runners scatter inside the safe circle.</li>
-            <li><b>Radar Blinks:</b> Every few seconds the map <b>blinks</b> — Runners briefly flash on Seeker screens, then disappear. Move between blinks!</li>
-            <li><b>Shrinking Circle:</b> Stay inside the white zone ring. Staying outside drains HP until you're out!</li>
-            <li><b>Sonar &amp; Missiles:</b> Seekers can trigger <b>Sonar</b> to ping Runners, or collect glowing 🚀 <b>Missiles</b> on the map to launch a radar strike.</li>
-            <li><b>Mugshot Catch:</b> Get close to a Runner and tap <b>CATCH</b> to snap their mugshot! The Runner gets 10s to accept or dispute (1 dispute per round).</li>
-            <li><b>Final Showdown:</b> When 1 Runner remains, everyone hunts for a thrilling 40-second final countdown!</li>
+            <li><b>Radar Blinks &amp; Hot/Cold:</b> Every few seconds the map <b>blinks</b> — Runners flash on Seeker screens. Seekers also get a live <b>🔥 Hot / 🧊 Cold Proximity</b> meter!</li>
+            <li><b>Runner Powers (NEW):</b> Runners get 1 <b>👻 Ghost Cloak</b> (vanish from radar blinks for 18s) and 1 <b>🎭 Decoy Ping</b> (drop a fake radar pin to trick Seekers!).</li>
+            <li><b>Seeker Powers:</b> Seekers trigger <b>📡 Sonar</b> to ping Runners, or collect glowing 🚀 <b>Missiles</b> on the map for a radar strike.</li>
+            <li><b>Shrinking Circle &amp; Mugshots:</b> Stay inside the white ring! Get close to a Runner and tap <b>📸 CATCH</b> to snap their mugshot and slam your equipped Bust Move!</li>
+            <li><b>Funky Skins &amp; Daily Missions:</b> Pick from 16 funky Oddballs (or customize patterns &amp; neon auras in <b>✨ Studio</b>) and claim Coins &amp; Diamonds in <b>Shop → Missions</b>!</li>
           </ol>
           <div style="padding:10px 12px;border-radius:12px;background:#1a222d;border:1px solid var(--line);font-size:.82rem;color:var(--muted)">
             <b style="color:var(--cyan)">Play Safe:</b> Stick to safe public areas (parks, campuses, malls). Keep off roads, never trespass, and live GPS is deleted as soon as the round ends.

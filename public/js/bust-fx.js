@@ -1,4 +1,4 @@
-// Hide and Seek by Vanshi — All 10 Animated Bust Move Catch-Slam FX
+// Hide and Seek by Vanshi — All 13 Animated Bust Move Catch-Slam FX (Including Disco, Glitch & Vortex)
 
 import { playBustSlam } from "./audio.js";
 import { renderOddballSvg } from "./oddball.js";
@@ -41,8 +41,55 @@ export function playBustMoveOverlay({
 
   playBustSlam(moveId);
 
-  // Choreography for all 10 Bust Moves
   switch (moveId) {
+    case "disco": {
+      backdrop.animate(
+        [
+          { background: "rgba(255,43,214,0.45)" },
+          { background: "rgba(53,240,255,0.45)" },
+          { background: "rgba(200,249,99,0.45)" },
+          { background: "rgba(10,14,20,0.78)" },
+        ],
+        { duration: 900, fill: "both" }
+      );
+      mug.animate(
+        [
+          { transform: "scale(0.2) rotate(-720deg)", opacity: 0 },
+          { transform: "scale(1.1) rotate(12deg)", opacity: 1, offset: 0.72 },
+          { transform: "scale(1) rotate(-2deg)", opacity: 1 },
+        ],
+        { duration: 640, easing: "cubic-bezier(.2,1.3,.4,1)", fill: "both" }
+      );
+      break;
+    }
+
+    case "glitch": {
+      mug.animate(
+        [
+          { transform: "translateX(-28px) skewX(24deg) scale(1.15)", filter: "hue-rotate(120deg) contrast(2)", opacity: 0.3 },
+          { transform: "translateX(24px) skewX(-18deg) scale(0.95)", filter: "hue-rotate(-90deg) saturate(3)", opacity: 1, offset: 0.25 },
+          { transform: "translateX(-14px) skewX(12deg)", filter: "hue-rotate(60deg)", offset: 0.5 },
+          { transform: "translateX(8px) skewX(-6deg)", filter: "none", offset: 0.75 },
+          { transform: "none", filter: "none", opacity: 1 },
+        ],
+        { duration: 520, easing: "steps(6)", fill: "both" }
+      );
+      break;
+    }
+
+    case "vortex": {
+      mug.animate(
+        [
+          { transform: "scale(3.6) rotate(360deg)", filter: "blur(10px)", opacity: 0 },
+          { transform: "scale(0.86) rotate(-14deg)", filter: "blur(0px)", opacity: 1, offset: 0.65 },
+          { transform: "scale(1.06) rotate(4deg)", offset: 0.84 },
+          { transform: "scale(1) rotate(-1.5deg)", opacity: 1 },
+        ],
+        { duration: 680, easing: "cubic-bezier(.2,1.25,.4,1)", fill: "both" }
+      );
+      break;
+    }
+
     case "throw":
       mug.animate(
         [
@@ -69,13 +116,7 @@ export function playBustMoveOverlay({
       break;
 
     case "stamp":
-      mug.animate(
-        [
-          { transform: "scale(0.88)", opacity: 0 },
-          { transform: "scale(1)", opacity: 1 },
-        ],
-        { duration: 240, fill: "both" }
-      );
+      mug.animate([{ transform: "scale(0.88)", opacity: 0 }, { transform: "scale(1)", opacity: 1 }], { duration: 240, fill: "both" });
       stamp.animate(
         [
           { transform: "rotate(-10deg) scale(3.6)", opacity: 0 },

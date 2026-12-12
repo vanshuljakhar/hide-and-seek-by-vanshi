@@ -1,4 +1,4 @@
-// Hide and Seek by Vanshi — Procedural Web Audio Synthesizer & Haptics
+// Hide and Seek by Vanshi — Procedural Web Audio Synthesizer, Funky SFX & Haptics
 
 let ctx = null;
 let sfxEnabled = true;
@@ -94,6 +94,18 @@ export function playSonar() {
   }
 }
 
+export function playGhostCloak() {
+  vibrate([20, 30, 40]);
+  tone(520, 0.32, "sine", 0.14, 0, 980);
+  tone(780, 0.36, "triangle", 0.1, 0.08, 340);
+}
+
+export function playDecoyDrop() {
+  vibrate([18, 25, 18]);
+  tone(320, 0.1, "triangle", 0.16, 0, 680);
+  tone(680, 0.16, "sine", 0.14, 0.09, 440);
+}
+
 export function playShutter() {
   vibrate(30);
   noiseBurst(0.05, 2200, 0.45, 0);
@@ -102,6 +114,26 @@ export function playShutter() {
 
 export function playBustSlam(moveId = "drop") {
   vibrate([35, 30, 85]);
+  if (moveId === "disco") {
+    tone(523.25, 0.11, "triangle", 0.16, 0);
+    tone(659.25, 0.11, "triangle", 0.16, 0.09);
+    tone(783.99, 0.14, "square", 0.12, 0.18);
+    tone(1046.5, 0.24, "triangle", 0.18, 0.28, 880);
+    return;
+  }
+  if (moveId === "glitch") {
+    for (let i = 0; i < 5; i++) {
+      tone(220 + (i * 190) % 700, 0.06, "sawtooth", 0.14, i * 0.055);
+    }
+    noiseBurst(0.12, 2400, 0.34, 0.24);
+    return;
+  }
+  if (moveId === "vortex") {
+    tone(160, 0.38, "sawtooth", 0.16, 0, 860);
+    tone(140, 0.28, "triangle", 0.26, 0.36, 44);
+    noiseBurst(0.18, 700, 0.38, 0.36, "lowpass");
+    return;
+  }
   if (moveId === "flash") {
     playShutter();
     tone(660, 0.35, "sine", 0.12, 0.1, 320);
@@ -126,7 +158,6 @@ export function playBustSlam(moveId = "drop") {
     tone(140, 0.22, "triangle", 0.22, 0.56, 62);
     return;
   }
-  // Classic heavy stamp thud
   tone(220, 0.16, "triangle", 0.2, 0, 88);
   noiseBurst(0.09, 600, 0.36, 0.26, "lowpass");
   tone(130, 0.26, "sawtooth", 0.22, 0.26, 48);
@@ -158,4 +189,57 @@ export function playUnlock() {
   tone(587.3, 0.12, "triangle", 0.15, 0);
   tone(880, 0.14, "triangle", 0.16, 0.1);
   tone(1174.7, 0.3, "triangle", 0.18, 0.2);
+}
+
+// Celebratory lightweight canvas confetti burst!
+export function burstConfetti(count = 46) {
+  const cv = document.createElement("canvas");
+  cv.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:200";
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = Math.round(window.innerWidth * dpr);
+  cv.height = Math.round(window.innerHeight * dpr);
+  document.body.appendChild(cv);
+  const c = cv.getContext("2d");
+  c.scale(dpr, dpr);
+
+  const colors = ["#c8f963", "#ff2bd6", "#35f0ff", "#ffb800", "#ff5a4e", "#ffffff"];
+  const parts = Array.from({ length: count }, () => {
+    const ang = -Math.PI / 2 + (Math.random() - 0.5) * 1.4;
+    const spd = 5 + Math.random() * 9;
+    return {
+      x: window.innerWidth * (0.25 + Math.random() * 0.5),
+      y: window.innerHeight * 0.45,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - 2,
+      sz: 6 + Math.random() * 6,
+      rot: Math.random() * 6,
+      vr: (Math.random() - 0.5) * 0.25,
+      col: colors[Math.floor(Math.random() * colors.length)],
+      life: 1,
+    };
+  });
+
+  const step = () => {
+    c.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    let alive = 0;
+    for (const p of parts) {
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += 0.28;
+      p.rot += p.vr;
+      p.life -= 0.016;
+      if (p.life <= 0) continue;
+      alive++;
+      c.save();
+      c.globalAlpha = Math.max(0, p.life);
+      c.translate(p.x, p.y);
+      c.rotate(p.rot);
+      c.fillStyle = p.col;
+      c.fillRect(-p.sz / 2, -p.sz / 3, p.sz, p.sz * 0.65);
+      c.restore();
+    }
+    if (alive > 0) requestAnimationFrame(step);
+    else cv.remove();
+  };
+  requestAnimationFrame(step);
 }

@@ -461,7 +461,7 @@ public class LocalGameServer {
                     Player bot = new Player(bid, bName);
                     bot.bot = true;
                     JSONObject av = new JSONObject();
-                    av.put("preset", rng.nextInt(10));
+                    av.put("preset", rng.nextInt(16));
                     bot.avatar = av;
                     double[] pt = offset(r.centerLat, r.centerLng, (rng.nextDouble() - 0.5) * 32, (rng.nextDouble() - 0.5) * 32);
                     bot.lat = pt[0];
@@ -525,11 +525,15 @@ public class LocalGameServer {
                     r.catches.clear();
                     r.selfies.clear();
                     r.winnerIds.clear();
+                    r.decoys.clear();
                     for (Player pl : r.players.values()) {
                         pl.role = "runner";
                         pl.health = 100;
                         pl.activeAt = 0;
                         pl.sonar = 0;
+                        pl.cloak = 0;
+                        pl.decoy = 0;
+                        pl.cloakEndsAt = 0;
                         pl.disputes = 0;
                         pl.outSince = 0;
                         pl.ghost = false;
@@ -565,13 +569,45 @@ public class LocalGameServer {
                     r.sonarAt = t;
                     r.sonarEndsAt = t + 6000;
                     for (Player other : r.players.values()) {
-                        if (other.role.equals("runner") && !other.ghost && other.hasLoc) {
+                        if (other.role.equals("runner") && !other.ghost && other.hasLoc && !(other.cloakEndsAt > t)) {
                             other.lastLat = other.lat;
                             other.lastLng = other.lng;
                             other.hasLast = true;
                         }
                     }
                     r.addEvent("sonar", p.name + " triggered SONAR! Runners' phones are ringing!", uid, null, null);
+                    broadcast(r);
+                    return buildSnapshot(r, uid);
+                }
+                case "cloak": {
+                    Player p = r.players.get(uid);
+                    long t = System.currentTimeMillis();
+                    if (p == null || !p.role.equals("runner") || p.ghost || p.cloak < 1) {
+                        throw new IllegalArgumentException("Ghost Cloak not ready");
+                    }
+                    p.cloak -= 1;
+                    p.cloakEndsAt = t + 18_000L;
+                    r.addEvent("power", "👻 " + p.name + " activated GHOST CLOAK (hidden from blinks for 18s)!", uid, null, null);
+                    broadcast(r);
+                    return buildSnapshot(r, uid);
+                }
+                case "decoy": {
+                    Player p = r.players.get(uid);
+                    long t = System.currentTimeMillis();
+                    if (p == null || !p.role.equals("runner") || p.ghost || p.decoy < 1 || !p.hasLoc) {
+                        throw new IllegalArgumentException("Decoy not ready");
+                    }
+                    p.decoy -= 1;
+                    Decoy dc = new Decoy();
+                    dc.id = r.nextPowerId++;
+                    dc.ownerId = p.id;
+                    dc.ownerName = p.name;
+                    dc.avatar = p.avatar;
+                    dc.lat = p.lat;
+                    dc.lng = p.lng;
+                    dc.endsAt = t + 25_000L;
+                    r.decoys.add(dc);
+                    r.addEvent("power", "🎭 Someone dropped a Decoy Ping on the radar!", uid, null, null);
                     broadcast(r);
                     return buildSnapshot(r, uid);
                 }
@@ -716,6 +752,7 @@ public class LocalGameServer {
         r.pickups.clear();
         r.carried.clear();
         r.strikes.clear();
+        r.decoys.clear();
         r.lastBlinkIdx = 0;
         r.nextSpawnAt = t + r.headstartS * 1000L + 22_000L;
 
@@ -747,6 +784,9 @@ public class LocalGameServer {
             p.health = 100.0;
             p.activeAt = isS ? huntAt : 0;
             p.sonar = isS ? 1 : 0;
+            p.cloak = isS ? 0 : 1;
+            p.decoy = isS ? 0 : 1;
+            p.cloakEndsAt = 0;
             p.disputes = 0;
             p.outSince = 0;
             p.ghost = false;
@@ -817,12 +857,20 @@ public class LocalGameServer {
                 if (blinkActive && blinkIdx != r.lastBlinkIdx) {
                     r.lastBlinkIdx = blinkIdx;
                     for (Player p : r.players.values()) {
-                        if (p.role.equals("runner") && !p.ghost && p.hasLoc) {
+                        if (p.role.equals("runner") && !p.ghost && p.hasLoc && !(p.cloakEndsAt > t)) {
                             p.lastLat = p.lat; p.lastLng = p.lng; p.hasLast = true;
                         }
                     }
                     r.addEvent("blink", "BLINK #" + blinkIdx + " — Runners flashed on the radar!", null, null, null);
                     changed = true;
+                }
+
+                Iterator<Decoy> dit = r.decoys.iterator();
+                while (dit.hasNext()) {
+                    if (t >= dit.next().endsAt) {
+                        dit.remove();
+                        changed = true;
+                    }
                 }
 
                 double curRadius = currentRadius(r, t);
@@ -988,11 +1036,32 @@ public class LocalGameServer {
                 blk.put("endsAt", blinkActive ? blinkEnds : JSONObject.NULL);
                 blk.put("nextAt", nextBlink);
                 out.put("blink", blk);
+
+                if (viewer != null && viewer.role.equals("seeker") && !viewer.ghost && viewer.hasLoc) {
+                    double bestD = Double.MAX_VALUE;
+                    for (Player p : r.players.values()) {
+                        if (p.role.equals("runner") && !p.ghost && p.hasLoc) {
+                            if (p.cloakEndsAt > t && r.finalAt == 0) continue;
+                            double d = distM(viewer.lat, viewer.lng, p.lat, p.lng);
+                            if (d < bestD) bestD = d;
+                        }
+                    }
+                    if (bestD < Double.MAX_VALUE) {
+                        JSONObject prox = new JSONObject();
+                        String tier = bestD <= 35 ? "catch" : bestD <= 55 ? "hot" : bestD <= 110 ? "warm" : "cold";
+                        String label = bestD <= 35 ? "🔥 IN CATCH RANGE!" : bestD <= 55 ? "🔥 BURNING HOT!" : bestD <= 110 ? "🟠 GETTING WARM" : "🧊 COLD SIGNAL";
+                        prox.put("tier", tier);
+                        prox.put("label", label);
+                        prox.put("distM", Math.round(bestD));
+                        out.put("proximity", prox);
+                    }
+                }
             }
 
             JSONArray playersArr = new JSONArray();
             JSONObject meObj = null;
             for (Player p : r.players.values()) {
+                boolean cloaked = p.cloakEndsAt > t;
                 JSONObject po = new JSONObject();
                 po.put("id", p.id);
                 po.put("name", p.name);
@@ -1004,6 +1073,9 @@ public class LocalGameServer {
                 po.put("health", Math.round(p.health));
                 po.put("activeAt", p.activeAt > 0 ? p.activeAt : JSONObject.NULL);
                 po.put("sonar", p.sonar);
+                po.put("cloak", p.cloak);
+                po.put("decoy", p.decoy);
+                po.put("cloakEndsAt", cloaked ? p.cloakEndsAt : JSONObject.NULL);
                 po.put("disputesLeft", Math.max(0, 1 - p.disputes));
                 po.put("ghost", p.ghost);
                 po.put("bot", p.bot);
@@ -1018,7 +1090,11 @@ public class LocalGameServer {
                 } else if (isMe || p.role.equals("seeker") || (viewer != null && viewer.role.equals("runner"))) {
                     if (p.hasLoc) po.put("loc", latLngJson(p.lat, p.lng));
                 } else {
-                    if (blinkActive || r.finalAt > 0) {
+                    if (r.finalAt > 0) {
+                        if (p.hasLoc) po.put("loc", latLngJson(p.lat, p.lng));
+                    } else if (cloaked) {
+                        // Hidden while Ghost Cloak is active
+                    } else if (blinkActive) {
                         if (p.hasLoc) po.put("loc", latLngJson(p.lat, p.lng));
                     } else if (p.hasLast) {
                         po.put("loc", latLngJson(p.lastLat, p.lastLng));
@@ -1113,6 +1189,20 @@ public class LocalGameServer {
                 }
             }
             pw.put("strikes", sts);
+            JSONArray dcs = new JSONArray();
+            for (Decoy dc : r.decoys) {
+                if (t < dc.endsAt) {
+                    JSONObject dco = new JSONObject();
+                    dco.put("id", dc.id);
+                    dco.put("ownerId", dc.ownerId);
+                    dco.put("ownerName", dc.ownerName);
+                    dco.put("avatar", dc.avatar != null ? dc.avatar : new JSONObject());
+                    dco.put("loc", latLngJson(dc.lat, dc.lng));
+                    dco.put("endsAt", dc.endsAt);
+                    dcs.put(dco);
+                }
+            }
+            pw.put("decoys", dcs);
             out.put("powers", pw);
 
             return out;
@@ -1167,13 +1257,16 @@ public class LocalGameServer {
         final String id;
         String name;
         JSONObject avatar;
-        String frame = "standard";
+        String frame = "frame_vanshi";
         String bustMove = "drop";
         String rank = "standard";
         String role = "runner";
         double health = 100.0;
         long activeAt = 0;
         int sonar = 0;
+        int cloak = 0;
+        int decoy = 0;
+        long cloakEndsAt = 0;
         int disputes = 0;
         long outSince = 0;
         boolean ghost = false;
@@ -1189,6 +1282,7 @@ public class LocalGameServer {
     }
 
     private static class Pickup { int id; double lat, lng; }
+    private static class Decoy { int id; String ownerId, ownerName; JSONObject avatar; double lat, lng; long endsAt; }
     private static class Strike { int id; String fromId, fromName, targetId, targetName; double fromLat, fromLng, toLat, toLng; long at, endsAt; }
     private static class Claim { String id, caseNo, seekerId, seekerName, runnerId, runnerName, photo, bustMove, frame, status = "pending"; long createdAt, expiresAt; }
     private static class CatchRec { String id, caseNo, seekerId, seekerName, runnerId, runnerName, frame, bustMove, photo; JSONObject runnerAvatar; long at; boolean optedOut = false; }
@@ -1216,6 +1310,7 @@ public class LocalGameServer {
         final List<Pickup> pickups = new ArrayList<>();
         final Map<String, Integer> carried = new HashMap<>();
         final List<Strike> strikes = new ArrayList<>();
+        final List<Decoy> decoys = new ArrayList<>();
 
         Room(String code, String hostId) { this.code = code; this.hostId = hostId; }
 

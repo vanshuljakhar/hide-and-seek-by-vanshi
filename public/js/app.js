@@ -1,4 +1,4 @@
-// Hide and Seek by Vanshi — Main Application Controller & 4-Tab Navigation (No Communities Tab)
+// Hide and Seek by Vanshi — Main Application Controller & 4-Tab Navigation
 
 import { GameClient } from "./engine.js";
 import { loadProfile } from "./storage.js";
@@ -11,7 +11,7 @@ import { GameScreenController } from "./screens/game.js";
 import { renderRecapScreen } from "./screens/recap.js";
 import { playTap } from "./audio.js";
 
-// Clean 4-Tab Bar — Communities completely removed per Vanshi's request!
+// Clean 4-Tab Bar — Hide and Seek by Vanshi
 const TABS = [
   { id: "play", label: "PLAY" },
   { id: "oddballs", label: "ODDBALLS" },

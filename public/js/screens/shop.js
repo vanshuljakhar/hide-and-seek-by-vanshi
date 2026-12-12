@@ -1,24 +1,28 @@
-// Hide and Seek by Vanshi — Shop Screen (10 Bust Moves + 14 3D Mugshot Frames)
+// Hide and Seek by Vanshi — Shop Screen (Daily Missions, 13 Bust Moves & 20 3D Mugshot Frames)
 
-import { BUST_MOVES, MUGSHOT_FRAMES } from "../data.js";
+import { BUST_MOVES, DAILY_MISSIONS, MUGSHOT_FRAMES } from "../data.js";
 import {
-  loadProfile,
-  updateProfile,
   canClaimDailyBonus,
   claimDailyBonus,
+  claimMission,
   isFrameUnlocked,
+  loadProfile,
+  updateProfile,
 } from "../storage.js";
 import { renderOddballSvg, renderSyntheticMugshot } from "../oddball.js";
 import { playBustMoveOverlay } from "../bust-fx.js";
-import { mountAnimatedMugshotCard, drawMugshotCard } from "../mugshot-card.js";
-import { playTap, playUnlock } from "../audio.js";
+import { drawMugshotCard, mountAnimatedMugshotCard } from "../mugshot-card.js";
+import { burstConfetti, playTap, playUnlock } from "../audio.js";
 
-let activeSubTab = "moves"; // "moves" | "frames"
+let activeSubTab = "frames"; // "frames" | "moves" | "missions"
 
 export function renderShopScreen(root, app) {
   const draw = () => {
     const profile = loadProfile();
     const canClaim = canClaimDailyBonus();
+    const readyMissions = DAILY_MISSIONS.filter(
+      (m) => !profile.daily.claimed.includes(m.id) && (profile.daily[m.metric] || 0) >= m.goal
+    ).length;
 
     root.innerHTML = `
       <main class="tab-screen">
@@ -30,54 +34,84 @@ export function renderShopScreen(root, app) {
           </div>
         </div>
 
-        <p class="small muted">Everything here is 100% cosmetic — nothing gives an unfair advantage. Earn Coins &amp; Diamonds by playing rounds!</p>
+        <p class="small muted">100% cosmetic funky skins, frames &amp; catch slams — earn Coins &amp; Diamonds by playing rounds and completing Daily Missions!</p>
 
         <div class="shop-bonus-card">
           <div>
             <b>DAILY SAFEHOUSE DROP</b>
-            <small>${canClaim ? "Claim +50 Coins & +20 Diamonds free!" : "Claimed today — come back tomorrow or play rounds!"}</small>
+            <small>${canClaim ? "Claim +60 Coins & +25 Diamonds free!" : "Claimed today — play rounds & claim Missions below!"}</small>
           </div>
           <button type="button" class="shop-act${canClaim ? " is-equipped" : ""}" id="shop-claim-btn" ${canClaim ? "" : "disabled"}>
             ${canClaim ? "CLAIM" : "CLAIMED"}
           </button>
         </div>
 
-        <div class="shop-tabs">
-          <button type="button" class="${activeSubTab === "moves" ? "on" : ""}" id="st-moves">Bust Moves (${BUST_MOVES.length})</button>
-          <button type="button" class="${activeSubTab === "frames" ? "on" : ""}" id="st-frames">Card Frames (${MUGSHOT_FRAMES.length})</button>
+        <div class="shop-tabs" style="grid-template-columns:1fr 1fr 1fr">
+          <button type="button" class="${activeSubTab === "frames" ? "on" : ""}" id="st-frames">Frames (${MUGSHOT_FRAMES.length})</button>
+          <button type="button" class="${activeSubTab === "moves" ? "on" : ""}" id="st-moves">Moves (${BUST_MOVES.length})</button>
+          <button type="button" class="${activeSubTab === "missions" ? "on" : ""}" id="st-missions">Missions${readyMissions ? ` (${readyMissions}!)` : ""}</button>
         </div>
 
         <ul class="shop-list" id="shop-list"></ul>
       </main>
     `;
 
-    root.querySelector("#st-moves")?.addEventListener("click", () => {
-      playTap();
-      activeSubTab = "moves";
-      draw();
-    });
-    root.querySelector("#st-frames")?.addEventListener("click", () => {
-      playTap();
-      activeSubTab = "frames";
-      draw();
-    });
+    root.querySelector("#st-frames")?.addEventListener("click", () => { playTap(); activeSubTab = "frames"; draw(); });
+    root.querySelector("#st-moves")?.addEventListener("click", () => { playTap(); activeSubTab = "moves"; draw(); });
+    root.querySelector("#st-missions")?.addEventListener("click", () => { playTap(); activeSubTab = "missions"; draw(); });
+
     root.querySelector("#shop-claim-btn")?.addEventListener("click", () => {
       if (claimDailyBonus()) {
         playUnlock();
-        app.toast("Claimed +50 Coins & +20 Diamonds!");
+        burstConfetti(32);
+        app.toast("Claimed +60 Coins & +25 Diamonds!");
         draw();
       }
     });
 
     const listEl = root.querySelector("#shop-list");
-    if (activeSubTab === "moves") {
-      renderBustMoves(listEl, profile, app, draw);
-    } else {
-      renderFrames(listEl, profile, app, draw);
-    }
+    if (activeSubTab === "moves") renderBustMoves(listEl, profile, app, draw);
+    else if (activeSubTab === "missions") renderMissions(listEl, profile, app, draw);
+    else renderFrames(listEl, profile, app, draw);
   };
 
   draw();
+}
+
+function renderMissions(listEl, profile, app, redraw) {
+  listEl.innerHTML = DAILY_MISSIONS.map((m) => {
+    const cur = Math.min(m.goal, profile.daily[m.metric] || 0);
+    const done = cur >= m.goal;
+    const claimed = profile.daily.claimed.includes(m.id);
+    const pct = Math.round((cur / m.goal) * 100);
+    return `
+      <li class="shop-item" style="grid-template-columns:1fr auto">
+        <div class="shop-info">
+          <strong>🎯 ${m.title}</strong>
+          <small>${m.desc} · <b>${cur}/${m.goal}</b></small>
+          <div style="height:7px;border-radius:99px;background:#0a0e14;overflow:hidden;margin:4px 0">
+            <i style="display:block;height:100%;width:${pct}%;background:var(--lime)"></i>
+          </div>
+          <span class="shop-tag coins">+${m.coins} Coins &amp; +${m.diamonds} Diamonds</span>
+        </div>
+        <button type="button" class="shop-act${done && !claimed ? " is-equipped" : ""}" data-claim-m="${m.id}" ${done && !claimed ? "" : "disabled"}>
+          ${claimed ? "DONE ✓" : done ? "CLAIM!" : `${pct}%`}
+        </button>
+      </li>
+    `;
+  }).join("");
+
+  listEl.querySelectorAll("[data-claim-m]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const res = claimMission(btn.dataset.claimM);
+      if (res) {
+        playUnlock();
+        burstConfetti(40);
+        app.toast(`Mission complete! +${res.coins} Coins & +${res.diamonds} Diamonds!`);
+        redraw();
+      }
+    })
+  );
 }
 
 function renderBustMoves(listEl, profile, app, redraw) {
@@ -88,15 +122,10 @@ function renderBustMoves(listEl, profile, app, redraw) {
     const tagTxt = owned ? "Owned" : m.unlock === "coins" ? `${m.price} Coins` : `${m.price} Diamonds`;
 
     let btnHtml = "";
-    if (equipped) {
-      btnHtml = `<button type="button" class="shop-act is-equipped" disabled>EQUIPPED</button>`;
-    } else if (owned) {
-      btnHtml = `<button type="button" class="shop-act" data-equip-move="${m.id}">EQUIP</button>`;
-    } else if (m.unlock === "coins") {
-      btnHtml = `<button type="button" class="shop-act is-buy-coins" data-buy-move="${m.id}"><i class="coin-dot"></i> ${m.price}</button>`;
-    } else {
-      btnHtml = `<button type="button" class="shop-act is-buy-diamonds" data-buy-move="${m.id}"><i class="diamond-dot"></i> ${m.price}</button>`;
-    }
+    if (equipped) btnHtml = `<button type="button" class="shop-act is-equipped" disabled>EQUIPPED</button>`;
+    else if (owned) btnHtml = `<button type="button" class="shop-act" data-equip-move="${m.id}">EQUIP</button>`;
+    else if (m.unlock === "coins") btnHtml = `<button type="button" class="shop-act is-buy-coins" data-buy-move="${m.id}"><i class="coin-dot"></i> ${m.price}</button>`;
+    else btnHtml = `<button type="button" class="shop-act is-buy-diamonds" data-buy-move="${m.id}"><i class="diamond-dot"></i> ${m.price}</button>`;
 
     return `
       <li class="shop-item">
@@ -105,7 +134,7 @@ function renderBustMoves(listEl, profile, app, redraw) {
           <span class="shop-play-dot">▶</span>
         </button>
         <div class="shop-info">
-          <strong>${m.name}</strong>
+          <strong>${m.name} ${m.isNew ? `<span class="shop-tag free" style="vertical-align:2px">NEW</span>` : ""}</strong>
           <small>${m.line}</small>
           <span class="shop-tag ${tagCls}">${tagTxt}</span>
         </div>
@@ -141,14 +170,8 @@ function renderBustMoves(listEl, profile, app, redraw) {
       const m = BUST_MOVES.find((x) => x.id === btn.dataset.buyMove);
       if (!m) return;
       const p = loadProfile();
-      if (m.unlock === "coins" && p.coins < m.price) {
-        app.toast(`Need ${m.price} Coins — play a round to earn more!`, "warn");
-        return;
-      }
-      if (m.unlock === "diamonds" && p.diamonds < m.price) {
-        app.toast(`Need ${m.price} Diamonds — win rounds or claim daily drop!`, "warn");
-        return;
-      }
+      if (m.unlock === "coins" && p.coins < m.price) return app.toast(`Need ${m.price} Coins!`, "warn");
+      if (m.unlock === "diamonds" && p.diamonds < m.price) return app.toast(`Need ${m.price} Diamonds!`, "warn");
       updateProfile((prof) => {
         if (m.unlock === "coins") prof.coins -= m.price;
         else prof.diamonds -= m.price;
@@ -156,6 +179,7 @@ function renderBustMoves(listEl, profile, app, redraw) {
         prof.equippedBust = m.id;
       });
       playUnlock();
+      burstConfetti(34);
       app.toast(`Unlocked & equipped ${m.name}!`);
       redraw();
     })
@@ -176,17 +200,11 @@ function renderFrames(listEl, profile, app, redraw) {
     }
 
     let btnHtml = "";
-    if (equipped) {
-      btnHtml = `<button type="button" class="shop-act is-equipped" disabled>EQUIPPED</button>`;
-    } else if (unlocked) {
-      btnHtml = `<button type="button" class="shop-act" data-equip-frame="${f.id}">EQUIP</button>`;
-    } else if (f.tier === "coins") {
-      btnHtml = `<button type="button" class="shop-act is-buy-coins" data-buy-frame="${f.id}"><i class="coin-dot"></i> ${f.price}</button>`;
-    } else if (f.tier === "diamonds") {
-      btnHtml = `<button type="button" class="shop-act is-buy-diamonds" data-buy-frame="${f.id}"><i class="diamond-dot"></i> ${f.price}</button>`;
-    } else {
-      btnHtml = `<button type="button" class="shop-act" data-preview-frame="${f.id}">VIEW</button>`;
-    }
+    if (equipped) btnHtml = `<button type="button" class="shop-act is-equipped" disabled>EQUIPPED</button>`;
+    else if (unlocked) btnHtml = `<button type="button" class="shop-act" data-equip-frame="${f.id}">EQUIP</button>`;
+    else if (f.tier === "coins") btnHtml = `<button type="button" class="shop-act is-buy-coins" data-buy-frame="${f.id}"><i class="coin-dot"></i> ${f.price}</button>`;
+    else if (f.tier === "diamonds") btnHtml = `<button type="button" class="shop-act is-buy-diamonds" data-buy-frame="${f.id}"><i class="diamond-dot"></i> ${f.price}</button>`;
+    else btnHtml = `<button type="button" class="shop-act" data-preview-frame="${f.id}">VIEW</button>`;
 
     return `
       <li class="shop-item">
@@ -194,7 +212,7 @@ function renderFrames(listEl, profile, app, redraw) {
           <canvas width="120" height="168" style="width:66px;height:90px;border-radius:7px" data-mini-frame="${f.id}"></canvas>
         </button>
         <div class="shop-info">
-          <strong>${f.name}</strong>
+          <strong>${f.name} ${f.isNew ? `<span class="shop-tag free" style="vertical-align:2px">FUNKY</span>` : ""}</strong>
           <small>${f.line}</small>
           <span class="shop-tag ${tagCls}">${tagTxt}</span>
         </div>
@@ -203,7 +221,6 @@ function renderFrames(listEl, profile, app, redraw) {
     `;
   }).join("");
 
-  // Draw static mini canvas previews
   listEl.querySelectorAll("[data-mini-frame]").forEach((cv) => {
     drawMugshotCard(cv, {
       frameId: cv.dataset.miniFrame,
@@ -234,8 +251,7 @@ function renderFrames(listEl, profile, app, redraw) {
   listEl.querySelectorAll("[data-buy-frame]").forEach((btn) =>
     btn.addEventListener("click", () => {
       const f = MUGSHOT_FRAMES.find((x) => x.id === btn.dataset.buyFrame);
-      if (!f) return;
-      buyFrame(f, app, redraw);
+      if (f) buyFrame(f, app, redraw);
     })
   );
 }
@@ -257,7 +273,8 @@ function buyFrame(f, app, redraw) {
     prof.equippedFrame = f.id;
   });
   playUnlock();
-  app.toast(`Unlocked & equipped ${f.name} Frame!`);
+  burstConfetti(34);
+  app.toast(`Unlocked & equipped ${f.name}!`);
   redraw();
   return true;
 }

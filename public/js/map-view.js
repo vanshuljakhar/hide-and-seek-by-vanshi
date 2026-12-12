@@ -1,4 +1,4 @@
-// Hide and Seek by Vanshi — Dual-Mode Live Map (Leaflet Dark Map + Tactical Radar SVG Fallback)
+// Hide and Seek by Vanshi — Dual-Mode Live Map (Leaflet Dark Map + Tactical Radar SVG + Decoys & Cloaked Runners)
 
 import { renderOddballSvg } from "./oddball.js";
 
@@ -64,7 +64,6 @@ export class GameMapView {
       }
     }
 
-    // Tactical SVG Radar Map
     this.container.classList.add("tactical-map");
     this.svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     this.container.appendChild(this.svg);
@@ -147,7 +146,6 @@ export class GameMapView {
       }
     }
 
-    // Sonar wave
     if (snap.sonarPulse) {
       const actor = snap.players.find((p) => p.id === snap.sonarPulse.by);
       if (actor?.loc) {
@@ -162,24 +160,25 @@ export class GameMapView {
       }
     }
 
-    // Missile strikes
     for (const st of snap.powers?.strikes || []) {
-      L.polyline(
-        [
-          [st.fromLoc.lat, st.fromLoc.lng],
-          [st.toLoc.lat, st.toLoc.lng],
-        ],
-        { color: "#ff5a4e", weight: 4, dashArray: "8 6" }
-      ).addTo(fxGroup);
-      L.circleMarker([st.toLoc.lat, st.toLoc.lng], {
-        radius: 18,
-        color: "#ff9a31",
-        fillColor: "#ff5a4e",
-        fillOpacity: 0.45,
-      }).addTo(fxGroup);
+      L.polyline([[st.fromLoc.lat, st.fromLoc.lng], [st.toLoc.lat, st.toLoc.lng]], { color: "#ff5a4e", weight: 4, dashArray: "8 6" }).addTo(fxGroup);
+      L.circleMarker([st.toLoc.lat, st.toLoc.lng], { radius: 18, color: "#ff9a31", fillColor: "#ff5a4e", fillOpacity: 0.45 }).addTo(fxGroup);
     }
 
-    // Pickups
+    // Decoys! Look like real runner pins to Seekers, labeled DECOY to Runners!
+    const isMeSeeker = snap.me?.role === "seeker";
+    for (const dc of snap.powers?.decoys || []) {
+      const label = isMeSeeker ? dc.ownerName : `🎭 ${dc.ownerName} DECOY`;
+      const icon = L.divIcon({
+        className: "",
+        html: `<div class="mk-pin${isMeSeeker ? "" : " is-stale"}">
+          ${renderOddballSvg(dc.avatar, { size: 34, mood: "runner" })}
+          <span class="mk-label" style="${isMeSeeker ? "" : "background:#8f7dff;color:#0a0e14"}">${escapeHtml(label)}</span>
+        </div>`,
+      });
+      L.marker([dc.loc.lat, dc.loc.lng], { icon }).addTo(fxGroup);
+    }
+
     for (const pk of snap.powers?.pickups || []) {
       const icon = L.divIcon({
         className: "",
@@ -192,16 +191,17 @@ export class GameMapView {
       });
     }
 
-    // Players
+    const now = Date.now();
     for (const p of snap.players) {
       if (!p.loc || p.ghost) continue;
       const isMe = p.id === snap.me?.id;
+      const cloaked = p.cloakEndsAt && now < p.cloakEndsAt;
       const mood = p.role === "seeker" ? "seeker" : "runner";
       const icon = L.divIcon({
         className: "",
         html: `<div class="mk-pin${p.role === "seeker" ? " is-seeker" : ""}${isMe ? " is-me" : ""}${p.stale ? " is-stale" : ""}">
-          ${renderOddballSvg(p.avatar, { size: isMe ? 42 : 34, mood })}
-          <span class="mk-label">${escapeHtml(p.name)}${p.stale ? " ?" : ""}</span>
+          ${renderOddballSvg(p.avatar, { size: isMe ? 42 : 34, mood, cloaked })}
+          <span class="mk-label">${cloaked ? "👻 " : ""}${escapeHtml(p.name)}${p.stale ? " ?" : ""}</span>
         </div>`,
       });
       L.marker([p.loc.lat, p.loc.lng], { icon, zIndexOffset: isMe ? 600 : p.role === "seeker" ? 300 : 100 }).addTo(playerGroup);
@@ -230,40 +230,27 @@ export class GameMapView {
       return { x: W / 2 + d.x * pxPerM, y: H / 2 - d.y * pxPerM };
     };
 
-    // Grid lines
     let grid = "";
     const stepM = halfW > 400 ? 100 : 50;
     const stepPx = stepM * pxPerM;
-    for (let x = (W / 2) % stepPx; x < W; x += stepPx) {
-      grid += `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${H}"/>`;
-    }
-    for (let y = (H / 2) % stepPx; y < H; y += stepPx) {
-      grid += `<line x1="0" y1="${y.toFixed(1)}" x2="${W}" y2="${y.toFixed(1)}"/>`;
-    }
+    for (let x = (W / 2) % stepPx; x < W; x += stepPx) grid += `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${H}"/>`;
+    for (let y = (H / 2) % stepPx; y < H; y += stepPx) grid += `<line x1="0" y1="${y.toFixed(1)}" x2="${W}" y2="${y.toFixed(1)}"/>`;
 
-    // Zone mask & rings
     let zoneMarkup = "";
     if (snap.circle) {
       const cPt = toPt(snap.circle.center);
       const rPx = snap.circle.radius * pxPerM;
       zoneMarkup += `
-        <defs>
-          <mask id="zone-hole">
-            <rect width="${W}" height="${H}" fill="#fff"/>
-            <circle cx="${cPt.x.toFixed(1)}" cy="${cPt.y.toFixed(1)}" r="${rPx.toFixed(1)}" fill="#000"/>
-          </mask>
-        </defs>
+        <defs><mask id="zone-hole"><rect width="${W}" height="${H}" fill="#fff"/><circle cx="${cPt.x.toFixed(1)}" cy="${cPt.y.toFixed(1)}" r="${rPx.toFixed(1)}" fill="#000"/></mask></defs>
         <rect width="${W}" height="${H}" fill="rgba(255,90,78,0.18)" mask="url(#zone-hole)"/>
         <circle cx="${cPt.x.toFixed(1)}" cy="${cPt.y.toFixed(1)}" r="${rPx.toFixed(1)}" fill="rgba(200,249,99,0.04)" stroke="#ffffff" stroke-width="3"/>
       `;
       if (snap.circle.nextCenter && snap.circle.nextRadius) {
         const nPt = toPt(snap.circle.nextCenter);
-        const nrPx = snap.circle.nextRadius * pxPerM;
-        zoneMarkup += `<circle cx="${nPt.x.toFixed(1)}" cy="${nPt.y.toFixed(1)}" r="${nrPx.toFixed(1)}" fill="none" stroke="#c8f963" stroke-width="2" stroke-dasharray="8 7"/>`;
+        zoneMarkup += `<circle cx="${nPt.x.toFixed(1)}" cy="${nPt.y.toFixed(1)}" r="${(snap.circle.nextRadius * pxPerM).toFixed(1)}" fill="none" stroke="#c8f963" stroke-width="2" stroke-dasharray="8 7"/>`;
       }
     }
 
-    // Sonar wave
     let fxMarkup = "";
     if (snap.sonarPulse) {
       const actor = snap.players.find((p) => p.id === snap.sonarPulse.by);
@@ -273,7 +260,6 @@ export class GameMapView {
       }
     }
 
-    // Missile strikes
     for (const st of snap.powers?.strikes || []) {
       const p1 = toPt(st.fromLoc);
       const p2 = toPt(st.toLoc);
@@ -285,7 +271,18 @@ export class GameMapView {
       `;
     }
 
-    // Pickups
+    const isMeSeeker = snap.me?.role === "seeker";
+    for (const dc of snap.powers?.decoys || []) {
+      const pt = toPt(dc.loc);
+      fxMarkup += `
+        <g transform="translate(${pt.x.toFixed(1)},${pt.y.toFixed(1)})">
+          ${!isMeSeeker ? `<circle r="18" fill="none" stroke="#8f7dff" stroke-width="2" stroke-dasharray="4 4"/>` : ""}
+          <circle r="10" fill="#c8f963" stroke="#0a0e14" stroke-width="3"/>
+          <text y="-16" text-anchor="middle" fill="${isMeSeeker ? "#f2f5f8" : "#d8a8ff"}" stroke="#05080c" stroke-width="4" paint-order="stroke" font-family="Barlow Condensed, sans-serif" font-weight="800" font-size="14">${escapeHtml(isMeSeeker ? dc.ownerName.toUpperCase() : "🎭 DECOY")}</text>
+        </g>
+      `;
+    }
+
     let pickupMarkup = "";
     for (const pk of snap.powers?.pickups || []) {
       const pt = toPt(pk.loc);
@@ -298,42 +295,36 @@ export class GameMapView {
       `;
     }
 
-    // Catch range ring around me if seeker
     const me = snap.me;
     if (me?.loc && me.role === "seeker" && !me.ghost) {
       const mp = toPt(me.loc);
-      const catchR = (snap.settings?.catch_max_m || 35) * pxPerM;
-      fxMarkup += `<circle cx="${mp.x.toFixed(1)}" cy="${mp.y.toFixed(1)}" r="${catchR.toFixed(1)}" fill="rgba(255,90,78,0.08)" stroke="rgba(255,90,78,0.45)" stroke-width="1.5" stroke-dasharray="4 4"/>`;
+      fxMarkup += `<circle cx="${mp.x.toFixed(1)}" cy="${mp.y.toFixed(1)}" r="${((snap.settings?.catch_max_m || 35) * pxPerM).toFixed(1)}" fill="rgba(255,90,78,0.08)" stroke="rgba(255,90,78,0.45)" stroke-width="1.5" stroke-dasharray="4 4"/>`;
     }
 
-    // Players
+    const now = Date.now();
     let playersMarkup = "";
     for (const p of snap.players) {
       if (!p.loc || p.ghost) continue;
       const pt = toPt(p.loc);
       const isMe = p.id === me?.id;
+      const cloaked = p.cloakEndsAt && now < p.cloakEndsAt;
       const col = p.role === "seeker" ? "#ff5a4e" : "#c8f963";
-      const op = p.stale ? 0.45 : 1;
+      const op = cloaked ? 0.42 : p.stale ? 0.45 : 1;
       const r = isMe ? 13 : 10;
       playersMarkup += `
         <g opacity="${op}" transform="translate(${pt.x.toFixed(1)},${pt.y.toFixed(1)})">
+          ${cloaked ? `<circle r="22" fill="rgba(143,125,255,0.28)" stroke="#8f7dff" stroke-width="2" stroke-dasharray="4 4"/>` : ""}
           ${isMe ? `<circle r="21" fill="rgba(255,255,255,0.18)"/>` : ""}
           ${p.role === "seeker"
             ? `<rect x="${-r}" y="${-r}" width="${r * 2}" height="${r * 2}" rx="4" fill="${col}" stroke="${isMe ? "#fff" : "#0a0e14"}" stroke-width="3"/>`
             : `<circle r="${r}" fill="${col}" stroke="${isMe ? "#fff" : "#0a0e14"}" stroke-width="3"/>`
           }
-          <text y="${-r - 6}" text-anchor="middle" fill="#f2f5f8" stroke="#05080c" stroke-width="4" paint-order="stroke" font-family="Barlow Condensed, sans-serif" font-weight="800" font-size="14">${escapeHtml(p.name.toUpperCase())}${p.stale ? " ?" : ""}</text>
+          <text y="${-r - 6}" text-anchor="middle" fill="#f2f5f8" stroke="#05080c" stroke-width="4" paint-order="stroke" font-family="Barlow Condensed, sans-serif" font-weight="800" font-size="14">${cloaked ? "👻 " : ""}${escapeHtml(p.name.toUpperCase())}${p.stale ? " ?" : ""}</text>
         </g>
       `;
     }
 
-    this.svg.innerHTML = `
-      <g stroke="#1b2838" stroke-width="1">${grid}</g>
-      ${zoneMarkup}
-      ${fxMarkup}
-      ${pickupMarkup}
-      ${playersMarkup}
-    `;
+    this.svg.innerHTML = `<g stroke="#1b2838" stroke-width="1">${grid}</g>${zoneMarkup}${fxMarkup}${pickupMarkup}${playersMarkup}`;
   }
 
   destroy() {

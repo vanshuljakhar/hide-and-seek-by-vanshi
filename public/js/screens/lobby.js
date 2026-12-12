@@ -96,6 +96,11 @@ export function openPlayActionModal(app, initialCode = "") {
       const goBtn = modalRoot.querySelector("#pm-go");
       goBtn.disabled = true;
       goBtn.textContent = "CONNECTING…";
+      const wakeTimer = setTimeout(() => {
+        if (goBtn && goBtn.disabled) {
+          goBtn.textContent = "WAKING SERVER… (~20s)";
+        }
+      }, 3000);
 
       try {
         if (tab === "host") {
@@ -103,6 +108,7 @@ export function openPlayActionModal(app, initialCode = "") {
         } else {
           const code = modalRoot.querySelector("#pm-code").value.trim().toUpperCase();
           if (code.length < 4) {
+            clearTimeout(wakeTimer);
             app.toast("Enter a valid lobby code!", "warn");
             goBtn.disabled = false;
             goBtn.textContent = "JOIN LOBBY";
@@ -110,10 +116,12 @@ export function openPlayActionModal(app, initialCode = "") {
           }
           await app.client.joinRemoteLobby(code);
         }
+        clearTimeout(wakeTimer);
         playUnlock();
         close();
         app.enterRoomView();
       } catch (err) {
+        clearTimeout(wakeTimer);
         app.toast(err.message || "Could not connect to server — try Solo vs Bots!", "danger");
         goBtn.disabled = false;
         goBtn.textContent = tab === "host" ? "CREATE LOBBY" : "JOIN LOBBY";

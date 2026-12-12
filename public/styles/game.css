@@ -878,6 +878,9 @@
   display: grid;
   grid-template-columns: repeat(3, 38px);
   gap: 4px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .hud-dpad button {
@@ -889,6 +892,9 @@
   background: rgba(18, 25, 35, 0.86);
   border: 1.5px solid var(--line-strong);
   font-size: 0.95rem;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 /* Radar Scope Modal (Missile Strike) */

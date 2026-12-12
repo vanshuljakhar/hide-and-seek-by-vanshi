@@ -1,6 +1,6 @@
 /* Hide and Seek by Vanshi — Safehouse Home, Rank Road, 4-Tab Bar & Oddball Picker */
 
-/* 4-Tab Bottom Bar (PLAY · ODDBALLS · SHOP · PROFILE — Communities removed) */
+/* 4-Tab Bottom Bar (PLAY · ODDBALLS · SHOP · PROFILE) */
 .tabbar {
   position: fixed;
   z-index: 40;
@@ -515,7 +515,7 @@
   line-height: 1.2;
 }
 
-/* Oddball Mascot & Interactive Vanshi Speech Bubble (replaces Global Chat bubble) */
+/* Oddball Mascot & Interactive Vanshi Speech Bubble */
 .sh-chat-bubble {
   position: absolute;
   z-index: 3;
@@ -580,7 +580,7 @@
   animation: sh-boing 0.6s cubic-bezier(0.3, 1.6, 0.5, 1);
 }
 
-/* Custom Mode Deck (ONLY Hide & Seek Live + Solo Practice — NO Rescue, NO Case File!) */
+/* Custom Mode Deck (Hide & Seek Live + Solo Practice) */
 .sh-mode-row {
   position: relative;
   z-index: 2;

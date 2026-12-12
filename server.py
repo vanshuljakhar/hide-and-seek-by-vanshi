@@ -14,6 +14,7 @@ Features:
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import math
@@ -31,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 PUBLIC_DIR = Path(__file__).resolve().parent / "public"
+STATIC_CACHE: dict[str, tuple[float, bytes, bytes, str]] = {}
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 FEELS = {
@@ -535,6 +537,7 @@ class GameHub:
                 "carried": {},
                 "nextSpawnAt": t + room["settings"]["headstart_s"] * 1000 + 25_000,
                 "strikes": [],
+                "decoys": [],
             }
 
             pref = payload.get("rolePreference", "random")
@@ -559,6 +562,9 @@ class GameHub:
                 p["activeAt"] = hunt_at if is_s else None
                 p["becameSeekerAt"] = t if is_s else None
                 p["sonar"] = 1 if is_s else 0
+                p["cloak"] = 0 if is_s else 1
+                p["decoy"] = 0 if is_s else 1
+                p["cloakEndsAt"] = None
                 p["disputes"] = 0
                 p["outSince"] = None
                 p["ghost"] = False
@@ -599,6 +605,9 @@ class GameHub:
                 p["activeAt"] = None
                 p["becameSeekerAt"] = None
                 p["sonar"] = 0
+                p["cloak"] = 0
+                p["decoy"] = 0
+                p["cloakEndsAt"] = None
                 p["disputes"] = 0
                 p["outSince"] = None
                 p["ghost"] = False
@@ -638,11 +647,54 @@ class GameHub:
                 raise ValueError("No Sonar charges left")
             p["sonar"] -= 1
             room["sonarPulse"] = {"by": uid, "byName": p["name"], "at": t, "endsAt": t + 6000}
-            # Refresh lastSeen for all runners during sonar
             for other in room["players"].values():
                 if other["role"] == "runner" and not other["ghost"] and other["loc"]:
-                    other["lastSeen"] = dict(other["loc"])
+                    if not (other.get("cloakEndsAt") and t < other["cloakEndsAt"]):
+                        other["lastSeen"] = dict(other["loc"])
             self._add_event(room, "sonar", f"{p['name']} triggered SONAR! Runners' phones are ringing!", actor_id=uid)
+            self._broadcast(code)
+            return self.snapshot(code, uid)
+
+    def trigger_cloak(self, code: str, uid: str) -> dict[str, Any]:
+        with self.lock:
+            room = self.rooms.get(code)
+            if not room or room["status"] != "running" or uid not in room["players"]:
+                raise ValueError("Cannot cloak right now")
+            p = room["players"][uid]
+            t = now_ms()
+            if p["role"] != "runner" or p["ghost"]:
+                raise ValueError("Only active runners can use Ghost Cloak")
+            if p.get("cloak", 0) < 1:
+                raise ValueError("No Ghost Cloak charges left")
+            p["cloak"] -= 1
+            p["cloakEndsAt"] = t + 18_000
+            self._add_event(room, "power", f"👻 {p['name']} activated GHOST CLOAK (hidden from radar blinks for 18s)!", actor_id=uid)
+            self._broadcast(code)
+            return self.snapshot(code, uid)
+
+    def drop_decoy(self, code: str, uid: str) -> dict[str, Any]:
+        with self.lock:
+            room = self.rooms.get(code)
+            if not room or room["status"] != "running" or uid not in room["players"]:
+                raise ValueError("Cannot drop decoy")
+            p = room["players"][uid]
+            t = now_ms()
+            if p["role"] != "runner" or p["ghost"] or not p.get("loc"):
+                raise ValueError("Only active runners can drop a Decoy")
+            if p.get("decoy", 0) < 1:
+                raise ValueError("No Decoy charges left")
+            p["decoy"] -= 1
+            pw = room["powers"]
+            pw.setdefault("decoys", []).append({
+                "id": pw["nextId"],
+                "ownerId": uid,
+                "ownerName": p["name"],
+                "avatar": p["avatar"],
+                "loc": dict(p["loc"]),
+                "endsAt": t + 25_000,
+            })
+            pw["nextId"] += 1
+            self._add_event(room, "power", f"🎭 Someone dropped a Decoy Ping on the radar!", actor_id=uid)
             self._broadcast(code)
             return self.snapshot(code, uid)
 
@@ -958,14 +1010,22 @@ class GameHub:
                         self._broadcast(code)
                         continue
 
-                    # 2. Check Blink refresh
+                    # 2. Check Blink refresh (cloaked runners skip blink reveal)
                     blink = compute_blink(room, t)
                     if blink["active"] and blink["index"] != room["lastBlinkIdx"]:
                         room["lastBlinkIdx"] = blink["index"]
                         for p in room["players"].values():
                             if p["role"] == "runner" and not p["ghost"] and p["loc"]:
-                                p["lastSeen"] = dict(p["loc"])
+                                if not (p.get("cloakEndsAt") and t < p["cloakEndsAt"]):
+                                    p["lastSeen"] = dict(p["loc"])
                         self._add_event(room, "blink", f"BLINK #{blink['index']} — Runners flashed on the radar!")
+                        changed = True
+
+                    # 2b. Expire old decoys
+                    pw = room["powers"]
+                    active_decoys = [d for d in pw.get("decoys", []) if t < d["endsAt"]]
+                    if len(active_decoys) != len(pw.get("decoys", [])):
+                        pw["decoys"] = active_decoys
                         changed = True
 
                     # 3. Move any AI bots in multiplayer rooms
@@ -982,15 +1042,18 @@ class GameHub:
                             ang = math.atan2(circle["center"]["lat"] - p["loc"]["lat"], circle["center"]["lng"] - p["loc"]["lng"])
                             p["heading"] = math.degrees(ang)
                         elif p["role"] == "seeker" and t >= hunt_at:
-                            # Move toward nearest runner's lastSeen
-                            targets = [
-                                r for r in room["players"].values()
-                                if r["role"] == "runner" and not r["ghost"] and (r["lastSeen"] or r["loc"])
-                            ]
-                            if targets:
-                                nearest = min(targets, key=lambda r: distance_m(p["loc"], r["lastSeen"] or r["loc"]))
-                                tl = nearest["lastSeen"] or nearest["loc"]
-                                ang = math.atan2(tl["lat"] - p["loc"]["lat"], tl["lng"] - p["loc"]["lng"])
+                            # Bots chase nearest uncloaked runner's lastSeen OR get fooled by active Decoy Pings!
+                            target_locs = [d["loc"] for d in active_decoys if d.get("loc")]
+                            for r in room["players"].values():
+                                if r["role"] == "runner" and not r["ghost"]:
+                                    if r.get("cloakEndsAt") and t < r["cloakEndsAt"] and room["finalAt"] is None:
+                                        continue
+                                    tl = r["lastSeen"] or r["loc"]
+                                    if tl:
+                                        target_locs.append(tl)
+                            if target_locs:
+                                nearest_loc = min(target_locs, key=lambda tl: distance_m(p["loc"], tl))
+                                ang = math.atan2(nearest_loc["lat"] - p["loc"]["lat"], nearest_loc["lng"] - p["loc"]["lng"])
                                 p["heading"] = math.degrees(ang)
                         else:
                             p["heading"] = (p["heading"] + random.uniform(-35, 35)) % 360
@@ -1020,7 +1083,6 @@ class GameHub:
                                     changed = True
 
                     # 5. Spawn missile pickup if powers enabled
-                    pw = room["powers"]
                     round_end = hunt_at + room["settings"]["round_min"] * 60_000
                     if (
                         room["settings"].get("powers_on", True)
@@ -1059,9 +1121,33 @@ class GameHub:
             hunt_at = (room["startedAt"] + room["settings"]["headstart_s"] * 1000) if room["startedAt"] else None
             ends_at = (hunt_at + room["settings"]["round_min"] * 60_000) if hunt_at else None
 
+            # Compute Seeker Hot/Cold Proximity Radar
+            proximity = None
+            if running and me and me["role"] == "seeker" and not me["ghost"] and me.get("loc"):
+                best_d = None
+                for p in room["players"].values():
+                    if p["role"] == "runner" and not p["ghost"] and p.get("loc"):
+                        if p.get("cloakEndsAt") and t < p["cloakEndsAt"] and room["finalAt"] is None:
+                            continue
+                        d = distance_m(me["loc"], p["loc"])
+                        if best_d is None or d < best_d:
+                            best_d = d
+                if best_d is not None:
+                    catch_max = float(room["settings"].get("catch_max_m", 35))
+                    if best_d <= catch_max:
+                        tier, label = "catch", "🔥 IN CATCH RANGE!"
+                    elif best_d <= 55:
+                        tier, label = "hot", "🔥 BURNING HOT!"
+                    elif best_d <= 110:
+                        tier, label = "warm", "🟠 GETTING WARM"
+                    else:
+                        tier, label = "cold", "🧊 COLD SIGNAL"
+                    proximity = {"tier": tier, "label": label, "distM": round(best_d)}
+
             players_out = []
             for p in room["players"].values():
                 is_me = p["id"] == viewer_id
+                cloaked = bool(p.get("cloakEndsAt") and t < p["cloakEndsAt"])
                 visible_loc = None
                 stale = False
                 if room["status"] == "lobby":
@@ -1072,8 +1158,12 @@ class GameHub:
                     elif me and me["role"] == "runner" and not me["ghost"]:
                         visible_loc = p["loc"]
                     else:
-                        # Seeker looking at Runner: live during blink or final showdown, else lastSeen!
-                        if (blink and blink["active"]) or room["finalAt"] is not None:
+                        # Seeker looking at Runner: hidden if Ghost Cloaked (except Final Showdown), live on blink/final, else lastSeen!
+                        if room["finalAt"] is not None:
+                            visible_loc = p["loc"]
+                        elif cloaked:
+                            visible_loc = None
+                        elif blink and blink["active"]:
                             visible_loc = p["loc"]
                         elif p["lastSeen"]:
                             visible_loc = p["lastSeen"]
@@ -1089,6 +1179,9 @@ class GameHub:
                     "health": round(p["health"], 1),
                     "activeAt": p["activeAt"],
                     "sonar": p["sonar"],
+                    "cloak": p.get("cloak", 0),
+                    "decoy": p.get("decoy", 0),
+                    "cloakEndsAt": p.get("cloakEndsAt") if cloaked else None,
                     "disputesLeft": max(0, 1 - p["disputes"]),
                     "outSince": p["outSince"],
                     "ghost": p["ghost"],
@@ -1120,6 +1213,7 @@ class GameHub:
                 "finalEndsAt": (room["finalAt"] + FINAL_SHOWDOWN_MS) if room["finalAt"] else None,
                 "circle": circle,
                 "blink": blink,
+                "proximity": proximity,
                 "players": players_out,
                 "me": next((p for p in players_out if p["id"] == viewer_id), None),
                 "events": room["events"][-60:],
@@ -1133,6 +1227,7 @@ class GameHub:
                     "pickups": pw["pickups"] if (me and me["role"] == "seeker" and not me["ghost"]) else [],
                     "carried": pw["carried"].get(viewer_id, 0),
                     "strikes": [st for st in pw["strikes"] if t < st["endsAt"]],
+                    "decoys": [d for d in pw.get("decoys", []) if t < d["endsAt"]],
                 },
             }
 
@@ -1209,7 +1304,7 @@ class VanshiHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/health":
-            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "rooms": len(HUB.rooms)})
+            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "version": "2.0", "rooms": len(HUB.rooms)})
             return
 
         if path.startswith("/api/rooms/"):
@@ -1228,7 +1323,7 @@ class VanshiHandler(BaseHTTPRequestHandler):
                         self._send_json({"error": "Lobby not found"}, 404)
                     return
 
-        # Serve static files from PUBLIC_DIR
+        # Serve static files from PUBLIC_DIR with in-memory cache & gzip compression
         rel = path.lstrip("/")
         if not rel or rel.endswith("/"):
             rel = "index.html"
@@ -1236,19 +1331,46 @@ class VanshiHandler(BaseHTTPRequestHandler):
         if not str(target).startswith(str(PUBLIC_DIR.resolve())) or not target.is_file():
             target = PUBLIC_DIR / "index.html"
 
-        data = target.read_bytes()
-        ctype, _ = mimetypes.guess_type(str(target))
-        if not ctype:
-            ctype = "application/octet-stream"
-        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
-            ctype += "; charset=utf-8"
+        stat = target.stat()
+        key = str(target)
+        suffix = target.suffix.lower()
+        compressible = suffix in (".html", ".css", ".js", ".json", ".svg")
+        wants_gzip = compressible and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
+        if stat.st_size <= 2 * 1024 * 1024:
+            cached = STATIC_CACHE.get(key)
+            if cached and cached[0] == stat.st_mtime:
+                _, raw_data, gz_data, ctype = cached
+            else:
+                raw_data = target.read_bytes()
+                ctype, _ = mimetypes.guess_type(key)
+                if not ctype:
+                    ctype = "application/octet-stream"
+                if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+                    ctype += "; charset=utf-8"
+                gz_data = gzip.compress(raw_data, compresslevel=6) if compressible else b""
+                STATIC_CACHE[key] = (stat.st_mtime, raw_data, gz_data, ctype)
+        else:
+            raw_data = target.read_bytes()
+            gz_data = b""
+            ctype, _ = mimetypes.guess_type(key)
+            if not ctype:
+                ctype = "application/octet-stream"
+
+        use_gz = wants_gzip and bool(gz_data)
+        payload = gz_data if use_gz else raw_data
+        cache_hdr = "no-cache" if target.name == "index.html" or suffix == ".apk" else "public, max-age=120"
+
         self.send_response(HTTPStatus.OK)
         self._send_cors()
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", cache_hdr)
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(payload)
 
     def _handle_sse(self, code: str, uid: str) -> None:
         try:
@@ -1316,6 +1438,10 @@ class VanshiHandler(BaseHTTPRequestHandler):
                     self._send_json(HUB.update_location(code, uid, body))
                 elif action == "sonar":
                     self._send_json(HUB.trigger_sonar(code, uid))
+                elif action == "cloak":
+                    self._send_json(HUB.trigger_cloak(code, uid))
+                elif action == "decoy":
+                    self._send_json(HUB.drop_decoy(code, uid))
                 elif action == "pickup":
                     self._send_json(HUB.collect_pickup(code, uid, int(body["pickupId"])))
                 elif action == "missile":

@@ -4,7 +4,7 @@ import { RANK_TIERS, MAX_RANK_POINTS, getRankInfo } from "../data.js";
 import { loadProfile, recordRoundResult, saveMugshotToWall } from "../storage.js";
 import { mountAnimatedMugshotCard } from "../mugshot-card.js";
 import { renderOddballSvg, renderSyntheticMugshot } from "../oddball.js";
-import { playShutter, playTap, playVictory } from "../audio.js";
+import { burstConfetti, playShutter, playTap, playVictory } from "../audio.js";
 
 export function renderRecapScreen(root, app, snap) {
   const me = snap.me;
@@ -40,6 +40,7 @@ export function renderRecapScreen(root, app, snap) {
       }
     }
     playVictory(iWon);
+    if (iWon) burstConfetti(60);
   }
 
   let step = 0; // 0: Verdict, 1: Your Card & Victory Selfie, 2: Mugshot Deck, 3: Rank & Rematch

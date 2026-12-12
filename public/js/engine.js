@@ -1,4 +1,4 @@
-// Hide and Seek by Vanshi — Unified Multiplayer (SSE+REST) & Local Solo AI Game Engine
+// Hide and Seek by Vanshi — Unified Multiplayer (SSE+REST) & Local Solo AI Engine (With Cloak, Decoy & Hot/Cold Radar)
 
 import { BOT_ROSTER, getRankInfo } from "./data.js";
 import { loadProfile } from "./storage.js";
@@ -45,6 +45,19 @@ function fnv1a(str) {
   return h >>> 0;
 }
 
+function computeProximity(seekerLoc, runners, catchMaxM) {
+  if (!seekerLoc || !runners.length) return null;
+  let best = Infinity;
+  for (const r of runners) {
+    if (r.loc) best = Math.min(best, distanceMeters(seekerLoc, r.loc));
+  }
+  if (!Number.isFinite(best)) return null;
+  if (best <= catchMaxM) return { tier: "catch", label: "🎯 IN CATCH RANGE!", distM: Math.round(best) };
+  if (best <= 55) return { tier: "hot", label: "🔥 BURNING HOT", distM: Math.round(best) };
+  if (best <= 110) return { tier: "warm", label: "⚡ GETTING WARM", distM: Math.round(best) };
+  return { tier: "cold", label: "🧊 COLD", distM: Math.round(best) };
+}
+
 class LocalSoloRoom {
   constructor(profile, rolePref = "random", origin = DEFAULT_ORIGIN) {
     this.mode = "solo";
@@ -86,7 +99,7 @@ class LocalSoloRoom {
     this.initialRunners = 0;
     this.lastBlinkIdx = 0;
     this.sonarPulse = null;
-    this.powers = { nextId: 1, pickups: [], carried: {}, nextSpawnAt: null, strikes: [] };
+    this.powers = { nextId: 1, pickups: [], carried: {}, nextSpawnAt: null, strikes: [], decoys: [] };
 
     const rank = getRankInfo(profile.points).key;
     this.players.set(profile.id, {
@@ -100,6 +113,9 @@ class LocalSoloRoom {
       health: 100,
       activeAt: null,
       sonar: 0,
+      cloak: 1,
+      decoy: 1,
+      cloakEndsAt: null,
       disputes: 0,
       outSince: null,
       ghost: false,
@@ -111,7 +127,6 @@ class LocalSoloRoom {
       heading: 0,
     });
 
-    // Add 5 lively AI bots
     const shuffledBots = [...BOT_ROSTER].sort(() => Math.random() - 0.5).slice(0, 5);
     shuffledBots.forEach((name, idx) => {
       const id = `bot-${idx + 1}`;
@@ -119,14 +134,17 @@ class LocalSoloRoom {
       this.players.set(id, {
         id,
         name,
-        avatar: { preset: (idx * 2 + 1) % 10 },
-        frame: ["standard", "silver", "frame_holo", "frame_neon", "frame_electric"][idx % 5],
-        bustMove: ["drop", "throw", "stamp", "spotlight", "shatter"][idx % 5],
+        avatar: { preset: (idx * 3 + 1) % 16 },
+        frame: ["frame_vanshi", "frame_disco", "frame_vapor", "frame_cyber", "frame_galaxy"][idx % 5],
+        bustMove: ["disco", "glitch", "vortex", "throw", "spotlight"][idx % 5],
         rank: ["standard", "silver", "gold"][idx % 3],
         role: "runner",
         health: 100,
         activeAt: null,
         sonar: 0,
+        cloak: 1,
+        decoy: 1,
+        cloakEndsAt: null,
         disputes: 0,
         outSince: null,
         ghost: false,
@@ -140,7 +158,7 @@ class LocalSoloRoom {
       });
     });
 
-    this.addEvent("system", "Solo Practice lobby ready! Tap PLAY to start hunting or hiding.");
+    this.addEvent("system", "Solo Practice lobby ready! Tap START to play!");
   }
 
   addEvent(kind, message, actorId = null, targetId = null, extra = {}) {
@@ -157,14 +175,17 @@ class LocalSoloRoom {
     this.players.set(id, {
       id,
       name,
-      avatar: { preset: Math.floor(Math.random() * 10) },
-      frame: "standard",
-      bustMove: "drop",
+      avatar: { preset: Math.floor(Math.random() * 16) },
+      frame: "frame_vanshi",
+      bustMove: "disco",
       rank: "standard",
       role: "runner",
       health: 100,
       activeAt: null,
       sonar: 0,
+      cloak: 1,
+      decoy: 1,
+      cloakEndsAt: null,
       disputes: 0,
       outSince: null,
       ghost: false,
@@ -205,6 +226,7 @@ class LocalSoloRoom {
       carried: {},
       nextSpawnAt: t + this.settings.headstart_s * 1000 + 16000,
       strikes: [],
+      decoys: [],
     };
 
     const all = [...this.players.values()];
@@ -227,6 +249,9 @@ class LocalSoloRoom {
       p.health = 100;
       p.activeAt = isS ? huntAt : null;
       p.sonar = isS ? 1 : 0;
+      p.cloak = isS ? 0 : 1;
+      p.decoy = isS ? 0 : 1;
+      p.cloakEndsAt = null;
       p.disputes = 0;
       p.outSince = null;
       p.ghost = false;
@@ -335,9 +360,36 @@ class LocalSoloRoom {
     me.sonar -= 1;
     this.sonarPulse = { by: me.id, byName: me.name, at: t, endsAt: t + 5500 };
     for (const p of this.players.values()) {
-      if (p.role === "runner" && !p.ghost && p.loc) p.lastSeen = { ...p.loc };
+      if (p.role === "runner" && !p.ghost && p.loc && !(p.cloakEndsAt && t < p.cloakEndsAt)) {
+        p.lastSeen = { ...p.loc };
+      }
     }
-    this.addEvent("sonar", `${me.name} triggered SONAR! Runners' locations pinged!`, me.id);
+    this.addEvent("sonar", `${me.name} triggered SONAR! Runners pinged!`, me.id);
+  }
+
+  triggerCloak() {
+    const me = this.players.get(this.myId);
+    const t = Date.now();
+    if (!me || me.role !== "runner" || me.ghost || me.cloak < 1) return;
+    me.cloak -= 1;
+    me.cloakEndsAt = t + 18000;
+    this.addEvent("power", `👻 ${me.name} activated GHOST CLOAK (invisible to blinks for 18s)!`, me.id);
+  }
+
+  dropDecoy() {
+    const me = this.players.get(this.myId);
+    const t = Date.now();
+    if (!me || me.role !== "runner" || me.ghost || me.decoy < 1 || !me.loc) return;
+    me.decoy -= 1;
+    this.powers.decoys.push({
+      id: this.powers.nextId++,
+      ownerId: me.id,
+      ownerName: me.name,
+      avatar: me.avatar,
+      loc: { ...me.loc },
+      endsAt: t + 25000,
+    });
+    this.addEvent("power", `🎭 ${me.name} dropped a Decoy Ping! Seekers fooled!`, me.id);
   }
 
   collectPickup(pickupId) {
@@ -389,13 +441,11 @@ class LocalSoloRoom {
       createdAt: t,
       expiresAt: t + 10000,
       bustMove: seeker.bustMove || "drop",
-      frame: runner.frame || "standard",
+      frame: runner.frame || "frame_vanshi",
     };
     this.claims.push(claim);
     this.addEvent("claim", `${seeker.name} snapped ${runner.name}'s mugshot!`, seekerId, runnerId);
-    if (runner.bot) {
-      this._confirmClaim(claim);
-    }
+    if (runner.bot) this._confirmClaim(claim);
   }
 
   resolveClaim(claimId, decision) {
@@ -406,7 +456,6 @@ class LocalSoloRoom {
       claim.status = "disputed";
       runner.disputes += 1;
       this.addEvent("dispute", `${runner.name} disputed the mugshot and escaped!`, runner.id, claim.seekerId);
-      // Push seeker back slightly
       const seeker = this.players.get(claim.seekerId);
       if (seeker && seeker.bot) seeker.botCatchCooldown = Date.now() + 9000;
     } else {
@@ -473,8 +522,6 @@ class LocalSoloRoom {
   tick() {
     if (this.status !== "running") return;
     const t = Date.now();
-
-    // Auto-confirm expired claims
     for (const c of this.claims) {
       if (c.status === "pending" && t >= c.expiresAt) this._confirmClaim(c);
     }
@@ -488,10 +535,15 @@ class LocalSoloRoom {
     if (blink.active && blink.index !== this.lastBlinkIdx) {
       this.lastBlinkIdx = blink.index;
       for (const p of this.players.values()) {
-        if (p.role === "runner" && !p.ghost && p.loc) p.lastSeen = { ...p.loc };
+        if (p.role === "runner" && !p.ghost && p.loc && !(p.cloakEndsAt && t < p.cloakEndsAt)) {
+          p.lastSeen = { ...p.loc };
+        }
       }
-      this.addEvent("blink", `BLINK #${blink.index} — All runners flashed on the map!`);
+      this.addEvent("blink", `BLINK #${blink.index} — Visible runners flashed on radar!`);
     }
+
+    // Expire old decoys
+    this.powers.decoys = this.powers.decoys.filter((d) => t < d.endsAt);
 
     // Spawn missiles
     if (this.settings.powers_on && t >= huntAt && t < endsAt - 30000 && this.powers.nextSpawnAt && t >= this.powers.nextSpawnAt) {
@@ -508,7 +560,7 @@ class LocalSoloRoom {
       this.powers.nextSpawnAt = t + 32000;
     }
 
-    // Smart Bot AI
+    // Smart Bot AI (bots also get tricked by Decoys!)
     for (const p of this.players.values()) {
       if (!p.bot || p.ghost || !p.loc) continue;
       if (p.role === "seeker" && p.activeAt && t < p.activeAt) continue;
@@ -517,21 +569,26 @@ class LocalSoloRoom {
       if (distCenter > circle.radius * 0.84) {
         p.heading = bearingDeg(p.loc, circle.center);
       } else if (p.role === "seeker" && t >= huntAt) {
-        const targets = [...this.players.values()].filter((r) => r.role === "runner" && !r.ghost && r.loc);
+        const targets = [...this.players.values()]
+          .filter((r) => r.role === "runner" && !r.ghost && r.loc && !(r.cloakEndsAt && t < r.cloakEndsAt))
+          .map((r) => ({ id: r.id, isDecoy: false, loc: r.lastSeen || r.loc, realLoc: r.loc }));
+        for (const dc of this.powers.decoys) {
+          targets.push({ id: dc.id, isDecoy: true, loc: dc.loc, realLoc: dc.loc });
+        }
         if (targets.length) {
-          targets.sort((a, b) => distanceMeters(p.loc, a.lastSeen || a.loc) - distanceMeters(p.loc, b.lastSeen || b.loc));
+          targets.sort((a, b) => distanceMeters(p.loc, a.loc) - distanceMeters(p.loc, b.loc));
           const target = targets[0];
-          p.heading = bearingDeg(p.loc, target.lastSeen || target.loc);
-          // Bot seeker catches a runner when close!
-          const dist = distanceMeters(p.loc, target.loc);
-          const hasPending = this.claims.some((c) => c.status === "pending" && c.runnerId === target.id);
-          if (dist <= Math.min(26, this.settings.catch_max_m) && !hasPending && t > (p.botCatchCooldown || 0)) {
-            p.botCatchCooldown = t + 12000;
-            this.submitClaim(p.id, target.id, null);
+          p.heading = bearingDeg(p.loc, target.loc);
+          if (!target.isDecoy) {
+            const dist = distanceMeters(p.loc, target.realLoc);
+            const hasPending = this.claims.some((c) => c.status === "pending" && c.runnerId === target.id);
+            if (dist <= Math.min(26, this.settings.catch_max_m) && !hasPending && t > (p.botCatchCooldown || 0)) {
+              p.botCatchCooldown = t + 12000;
+              this.submitClaim(p.id, target.id, null);
+            }
           }
         }
       } else {
-        // Runner bot evades nearest seeker!
         const seekers = [...this.players.values()].filter((s) => s.role === "seeker" && !s.ghost && s.loc);
         const nearSeeker = seekers.sort((a, b) => distanceMeters(p.loc, a.loc) - distanceMeters(p.loc, b.loc))[0];
         if (nearSeeker && distanceMeters(p.loc, nearSeeker.loc) < 75) {
@@ -546,7 +603,6 @@ class LocalSoloRoom {
       p.loc = offsetMeters(p.loc, Math.cos(rad) * speed, Math.sin(rad) * speed);
     }
 
-    // Zone HP drain
     if (t >= huntAt) {
       for (const p of this.players.values()) {
         if (p.role !== "runner" || p.ghost || !p.loc) continue;
@@ -614,12 +670,20 @@ class LocalSoloRoom {
     const huntAt = this.startedAt ? this.startedAt + this.settings.headstart_s * 1000 : null;
     const endsAt = huntAt ? huntAt + this.settings.round_min * 60000 : null;
 
+    const liveRunners = [...this.players.values()].filter((p) => p.role === "runner" && !p.ghost);
+    const proximity = running && me?.role === "seeker" && !me.ghost
+      ? computeProximity(me.loc, liveRunners, this.settings.catch_max_m || 38)
+      : null;
+
     const players = [...this.players.values()].map((p) => {
       const isMe = p.id === this.myId;
+      const cloaked = p.cloakEndsAt && t < p.cloakEndsAt;
       let loc = p.loc;
       let stale = false;
       if (running && !isMe && p.role === "runner" && me?.role === "seeker") {
-        if ((blink && blink.active) || this.finalAt) {
+        if (cloaked && !this.finalAt) {
+          loc = null;
+        } else if ((blink && blink.active) || this.finalAt) {
           loc = p.loc;
         } else {
           loc = p.lastSeen;
@@ -652,6 +716,7 @@ class LocalSoloRoom {
       finalEndsAt: this.finalAt ? this.finalAt + 40000 : null,
       circle,
       blink,
+      proximity,
       players,
       me: players.find((p) => p.id === this.myId),
       events: this.events.slice(-60),
@@ -665,6 +730,7 @@ class LocalSoloRoom {
         pickups: me?.role === "seeker" ? this.powers.pickups : [],
         carried: this.powers.carried[this.myId] || 0,
         strikes: this.powers.strikes.filter((s) => t < s.endsAt),
+        decoys: this.powers.decoys.filter((d) => t < d.endsAt),
       },
     };
   }
@@ -673,7 +739,7 @@ class LocalSoloRoom {
 export class GameClient {
   constructor(onUpdate) {
     this.onUpdate = onUpdate;
-    this.mode = null; // "remote" | "solo"
+    this.mode = null;
     this.code = null;
     this.snap = null;
     this.sse = null;
@@ -698,8 +764,7 @@ export class GameClient {
   }
 
   _apiBase() {
-    const u = (loadProfile().prefs?.serverUrl || "").trim().replace(/\/+$/, "");
-    return u;
+    return (loadProfile().prefs?.serverUrl || "").trim().replace(/\/+$/, "");
   }
 
   async _api(path, body = null) {
@@ -772,7 +837,7 @@ export class GameClient {
       if (!this.solo) return;
       this.solo.tick();
       this._emit(this.solo.snapshot());
-    }, 900);
+    }, 850);
     return this.snap;
   }
 
@@ -793,149 +858,85 @@ export class GameClient {
   }
 
   async addBot() {
-    if (this.mode === "solo") {
-      this.solo.addBot();
-      this._emit(this.solo.snapshot());
-      return;
-    }
-    const snap = await this._api(`/api/rooms/${this.code}/bot`, { playerId: loadProfile().id });
-    this._emit(snap);
+    if (this.mode === "solo") { this.solo.addBot(); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/bot`, { playerId: loadProfile().id }));
   }
 
   async kickPlayer(targetId) {
-    if (this.mode === "solo") {
-      this.solo.removePlayer(targetId);
-      this._emit(this.solo.snapshot());
-      return;
-    }
+    if (this.mode === "solo") { this.solo.removePlayer(targetId); this._emit(this.solo.snapshot()); return; }
     const snap = await this._api(`/api/rooms/${this.code}/leave`, { playerId: loadProfile().id, targetId });
     if (snap && snap.code) this._emit(snap);
   }
 
   async updateSettings(settings) {
-    if (this.mode === "solo") {
-      this.solo.updateSettings(settings);
-      this._emit(this.solo.snapshot());
-      return;
-    }
-    const snap = await this._api(`/api/rooms/${this.code}/settings`, { playerId: loadProfile().id, settings });
-    this._emit(snap);
+    if (this.mode === "solo") { this.solo.updateSettings(settings); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/settings`, { playerId: loadProfile().id, settings }));
   }
 
   async startRound(rolePreference = "random") {
-    if (this.mode === "solo") {
-      this.solo.start(rolePreference);
-      this._emit(this.solo.snapshot());
-      return;
-    }
-    const snap = await this._api(`/api/rooms/${this.code}/start`, { playerId: loadProfile().id, rolePreference });
-    this._emit(snap);
+    if (this.mode === "solo") { this.solo.start(rolePreference); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/start`, { playerId: loadProfile().id, rolePreference }));
   }
 
   async rematch() {
-    if (this.mode === "solo") {
-      this.solo.rematch();
-      this._emit(this.solo.snapshot());
-      return;
-    }
-    const snap = await this._api(`/api/rooms/${this.code}/rematch`, { playerId: loadProfile().id });
-    this._emit(snap);
+    if (this.mode === "solo") { this.solo.rematch(); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/rematch`, { playerId: loadProfile().id }));
   }
 
   async pushLocation(loc, heading = 0) {
     if (!loc || !this.code) return;
-    if (this.mode === "solo") {
-      this.solo.setMyLocation(loc);
-      this._emit(this.solo.snapshot());
-      return;
-    }
-    await this._api(`/api/rooms/${this.code}/loc`, {
-      playerId: loadProfile().id,
-      lat: loc.lat,
-      lng: loc.lng,
-      heading,
-    }).catch(() => {});
+    if (this.mode === "solo") { this.solo.setMyLocation(loc); this._emit(this.solo.snapshot()); return; }
+    await this._api(`/api/rooms/${this.code}/loc`, { playerId: loadProfile().id, lat: loc.lat, lng: loc.lng, heading }).catch(() => {});
   }
 
   async triggerSonar() {
-    if (this.mode === "solo") {
-      this.solo.triggerSonar();
-      this._emit(this.solo.snapshot());
-      return;
-    }
-    const snap = await this._api(`/api/rooms/${this.code}/sonar`, { playerId: loadProfile().id });
-    this._emit(snap);
+    if (this.mode === "solo") { this.solo.triggerSonar(); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/sonar`, { playerId: loadProfile().id }));
+  }
+
+  async triggerCloak() {
+    if (this.mode === "solo") { this.solo.triggerCloak(); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/cloak`, { playerId: loadProfile().id }));
+  }
+
+  async dropDecoy() {
+    if (this.mode === "solo") { this.solo.dropDecoy(); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/decoy`, { playerId: loadProfile().id }));
   }
 
   async collectPickup(pickupId) {
-    if (this.mode === "solo") {
-      this.solo.collectPickup(pickupId);
-      this._emit(this.solo.snapshot());
-      return;
-    }
-    const snap = await this._api(`/api/rooms/${this.code}/pickup`, { playerId: loadProfile().id, pickupId });
-    this._emit(snap);
+    if (this.mode === "solo") { this.solo.collectPickup(pickupId); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/pickup`, { playerId: loadProfile().id, pickupId }));
   }
 
   async fireMissile(targetId) {
-    if (this.mode === "solo") {
-      this.solo.fireMissile(targetId);
-      this._emit(this.solo.snapshot());
-      return;
-    }
-    const snap = await this._api(`/api/rooms/${this.code}/missile`, { playerId: loadProfile().id, targetId });
-    this._emit(snap);
+    if (this.mode === "solo") { this.solo.fireMissile(targetId); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/missile`, { playerId: loadProfile().id, targetId }));
   }
 
   async submitClaim(runnerId, photo) {
     const myId = loadProfile().id;
-    if (this.mode === "solo") {
-      this.solo.submitClaim(myId, runnerId, photo);
-      this._emit(this.solo.snapshot());
-      return;
-    }
-    const snap = await this._api(`/api/rooms/${this.code}/claim`, { playerId: myId, runnerId, photo });
-    this._emit(snap);
+    if (this.mode === "solo") { this.solo.submitClaim(myId, runnerId, photo); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/claim`, { playerId: myId, runnerId, photo }));
   }
 
   async resolveClaim(claimId, decision) {
-    if (this.mode === "solo") {
-      this.solo.resolveClaim(claimId, decision);
-      this._emit(this.solo.snapshot());
-      return;
-    }
-    const snap = await this._api(`/api/rooms/${this.code}/resolve-claim`, {
-      playerId: loadProfile().id,
-      claimId,
-      decision,
-    });
-    this._emit(snap);
+    if (this.mode === "solo") { this.solo.resolveClaim(claimId, decision); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/resolve-claim`, { playerId: loadProfile().id, claimId, decision }));
   }
 
   async sendChat(text, cluePhoto = null) {
-    if (this.mode === "solo") {
-      this.solo.sendChat(text, cluePhoto);
-      this._emit(this.solo.snapshot());
-      return;
-    }
+    if (this.mode === "solo") { this.solo.sendChat(text, cluePhoto); this._emit(this.solo.snapshot()); return; }
     await this._api(`/api/rooms/${this.code}/chat`, { playerId: loadProfile().id, text, cluePhoto });
   }
 
   async saveSelfie(photo) {
-    if (this.mode === "solo") {
-      this.solo.saveSelfie(photo);
-      this._emit(this.solo.snapshot());
-      return;
-    }
+    if (this.mode === "solo") { this.solo.saveSelfie(photo); this._emit(this.solo.snapshot()); return; }
     await this._api(`/api/rooms/${this.code}/selfie`, { playerId: loadProfile().id, photo });
   }
 
   async toggleOptOut(catchId) {
-    if (this.mode === "solo") {
-      this.solo.toggleOptOut(catchId);
-      this._emit(this.solo.snapshot());
-      return;
-    }
+    if (this.mode === "solo") { this.solo.toggleOptOut(catchId); this._emit(this.solo.snapshot()); return; }
     await this._api(`/api/rooms/${this.code}/optout`, { playerId: loadProfile().id, catchId });
   }
 
@@ -947,14 +948,8 @@ export class GameClient {
   }
 
   disconnect() {
-    if (this.sse) {
-      this.sse.close();
-      this.sse = null;
-    }
-    if (this.soloTimer) {
-      clearInterval(this.soloTimer);
-      this.soloTimer = null;
-    }
+    if (this.sse) { this.sse.close(); this.sse = null; }
+    if (this.soloTimer) { clearInterval(this.soloTimer); this.soloTimer = null; }
     this.solo = null;
     this.mode = null;
     this.code = null;
