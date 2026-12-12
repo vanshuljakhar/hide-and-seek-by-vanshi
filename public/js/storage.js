@@ -43,7 +43,7 @@ function defaultProfile() {
       haptic: true,
       mapMode: "auto", // "auto" | "tactical"
       serverUrl: typeof window !== "undefined" && window.VanshiNative
-        ? "https://prostores-titten-extra-spotlight.trycloudflare.com"
+        ? "https://hide-and-seek-by-vanshi.onrender.com"
         : "",
     },
   };
@@ -58,11 +58,15 @@ export function loadProfile() {
     const base = defaultProfile();
     if (raw) {
       const parsed = JSON.parse(raw);
+      const mergedPrefs = { ...base.prefs, ...(parsed.prefs || {}) };
+      if (mergedPrefs.serverUrl && mergedPrefs.serverUrl.includes("trycloudflare.com")) {
+        mergedPrefs.serverUrl = "https://hide-and-seek-by-vanshi.onrender.com";
+      }
       cached = {
         ...base,
         ...parsed,
         stats: { ...base.stats, ...(parsed.stats || {}) },
-        prefs: { ...base.prefs, ...(parsed.prefs || {}) },
+        prefs: mergedPrefs,
         ownedBusts: Array.from(new Set(["drop", ...(parsed.ownedBusts || [])])),
         ownedFrames: Array.from(new Set(["standard", ...(parsed.ownedFrames || [])])),
       };
