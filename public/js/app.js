@@ -1,7 +1,7 @@
-// Hide and Seek by Vanshi — Main Application Controller & 4-Tab Navigation
+// Hide and Seek by Vanshi — Main Application Controller & Apple-Glass 4-Tab Navigation
 
 import { GameClient } from "./engine.js";
-import { loadProfile } from "./storage.js";
+import { applyTheme, loadProfile, updateProfile } from "./storage.js";
 import { renderSafehouse } from "./screens/safehouse.js";
 import { renderOddballsScreen } from "./screens/oddballs.js";
 import { renderShopScreen } from "./screens/shop.js";
@@ -11,26 +11,29 @@ import { GameScreenController } from "./screens/game.js";
 import { renderRecapScreen } from "./screens/recap.js";
 import { playTap } from "./audio.js";
 
-// Clean 4-Tab Bar — Hide and Seek by Vanshi
+// Clean 4-Tab Apple Liquid Glass Dock — Hide and Seek by Vanshi
 const TABS = [
-  { id: "play", label: "PLAY" },
-  { id: "oddballs", label: "ODDBALLS" },
-  { id: "shop", label: "SHOP", badge: "NEW" },
-  { id: "profile", label: "PROFILE" },
+  { id: "play", label: "Play" },
+  { id: "oddballs", label: "Oddballs" },
+  { id: "shop", label: "Shop", badge: "NEW" },
+  { id: "profile", label: "Profile" },
 ];
 
-function tabIcon(id) {
-  const base = `class="tabbar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"`;
+function tabIcon(id, active) {
+  const sw = active ? "2.3" : "1.9";
+  const base = `class="tabbar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"`;
   if (id === "play") {
-    return `<svg ${base}><path d="M7 4.8c0-.8.9-1.3 1.6-.8l10.2 7.1a1.1 1.1 0 0 1 0 1.8L8.6 20c-.7.5-1.6 0-1.6-.8z"/></svg>`;
+    return active
+      ? `<svg ${base}><path d="M6.8 4.8c0-.9 1-1.4 1.7-.9l10.6 7.2a1.1 1.1 0 0 1 0 1.8L8.5 20.1c-.7.5-1.7 0-1.7-.9z" fill="currentColor" stroke="none"/></svg>`
+      : `<svg ${base}><path d="M7 4.8c0-.8.9-1.3 1.6-.8l10.2 7.1a1.1 1.1 0 0 1 0 1.8L8.6 20c-.7.5-1.6 0-1.6-.8z"/></svg>`;
   }
   if (id === "oddballs") {
-    return `<svg ${base}><circle cx="12" cy="12" r="8"/><circle cx="9.2" cy="10.5" r="1.2" fill="currentColor"/><circle cx="14.8" cy="10.5" r="1.2" fill="currentColor"/><path d="M9 15c1.5 1.3 4.5 1.3 6 0"/></svg>`;
+    return `<svg ${base}><circle cx="12" cy="12" r="8.2" ${active ? 'fill="currentColor" fill-opacity="0.16"' : ""}/><circle cx="9.2" cy="10.5" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.8" cy="10.5" r="1.25" fill="currentColor" stroke="none"/><path d="M9 14.8c1.5 1.4 4.5 1.4 6 0"/></svg>`;
   }
   if (id === "shop") {
-    return `<svg ${base}><path d="M6 8h12l-1 12H7L6 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>`;
+    return `<svg ${base}><path d="M6 8.2h12l-1 11.3a1.5 1.5 0 0 1-1.5 1.3h-7A1.5 1.5 0 0 1 7 19.5L6 8.2z" ${active ? 'fill="currentColor" fill-opacity="0.18"' : ""}/><path d="M9 8.2V6a3 3 0 0 1 6 0v2.2"/></svg>`;
   }
-  return `<svg ${base}><circle cx="12" cy="8" r="4"/><path d="M5 20c1.4-4 12.6-4 14 0"/></svg>`;
+  return `<svg ${base}><circle cx="12" cy="8" r="3.8" ${active ? 'fill="currentColor" fill-opacity="0.2"' : ""}/><path d="M5 19.8c1.4-4 12.6-4 14 0"/></svg>`;
 }
 
 class VanshiApp {
@@ -59,13 +62,34 @@ class VanshiApp {
     }
   }
 
+  setThemeMode(mode) {
+    const next = mode === "light" ? "light" : "dark";
+    updateProfile((p) => {
+      p.prefs.theme = next;
+    });
+    applyTheme(next, true);
+    playTap();
+    return next;
+  }
+
+  toggleTheme() {
+    const cur = loadProfile().prefs?.theme || "dark";
+    const next = this.setThemeMode(cur === "dark" ? "light" : "dark");
+    this.toast(next === "light" ? "☀️ Apple Light UI active" : "🌑 Matte Black AMOLED active");
+    if (!this.inRoom) this.renderShell({ skipAnim: true });
+    return next;
+  }
+
   toast(message, tone = "ok") {
     if (!this.toastRoot) return;
     const el = document.createElement("div");
     el.className = `toast${tone === "warn" ? " warn" : tone === "danger" ? " danger" : ""}`;
     el.textContent = message;
     this.toastRoot.appendChild(el);
-    setTimeout(() => el.remove(), 3400);
+    setTimeout(() => {
+      el.classList.add("is-leaving");
+      setTimeout(() => el.remove(), 220);
+    }, 3000);
   }
 
   _cleanupRoomControllers() {
@@ -138,22 +162,45 @@ class VanshiApp {
   }
 
   renderShell(opts = {}) {
-    this.root.innerHTML = `<div id="page-slot"></div><nav class="tabbar" aria-label="Primary navigation">${TABS.map(
-      (t) => `
-        <button type="button" class="tabbar-item${this.activeTab === t.id ? " is-active" : ""}" data-tab="${t.id}">
-          <span class="tabbar-active-mark"></span>
-          ${t.badge ? `<span class="tabbar-badge">${t.badge}</span>` : ""}
-          ${tabIcon(t.id)}
-          <span class="tabbar-label">${t.label}</span>
-        </button>
-      `
-    ).join("")}</nav>`;
+    const hasActiveRound = this.client.code && this.client.snap && this.client.snap.status !== "ended";
+    const animClass = opts.skipAnim ? "" : " page-enter";
+    this.root.innerHTML = `
+      <div id="page-slot" class="${animClass.trim()}"></div>
+      ${
+        hasActiveRound && this.activeTab !== "play"
+          ? `
+            <button type="button" class="mini-now-bar" id="mini-rejoin-bar" aria-label="Rejoin active round">
+              <span class="mini-now-dot"></span>
+              <span class="mini-now-copy">
+                <b>Active Round · ${this.client.code}</b>
+                <small>Tap to jump back into the live map</small>
+              </span>
+              <span class="mini-now-go">REJOIN ›</span>
+            </button>
+          `
+          : ""
+      }
+      <nav class="tabbar" aria-label="Primary navigation">${TABS.map(
+        (t) => `
+          <button type="button" class="tabbar-item${this.activeTab === t.id ? " is-active" : ""}" data-tab="${t.id}">
+            ${t.badge ? `<span class="tabbar-badge">${t.badge}</span>` : ""}
+            ${tabIcon(t.id, this.activeTab === t.id)}
+            <span class="tabbar-label">${t.label}</span>
+          </button>
+        `
+      ).join("")}</nav>
+    `;
 
     const slot = this.root.querySelector("#page-slot");
     if (this.activeTab === "play") renderSafehouse(slot, this);
     else if (this.activeTab === "oddballs") renderOddballsScreen(slot, this);
     else if (this.activeTab === "shop") renderShopScreen(slot, this);
     else if (this.activeTab === "profile") renderProfileScreen(slot, this, opts);
+
+    this.root.querySelector("#mini-rejoin-bar")?.addEventListener("click", () => {
+      playTap();
+      this.resumeRoom();
+    });
 
     this.root.querySelectorAll("[data-tab]").forEach((btn) =>
       btn.addEventListener("click", () => {

@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.View;
 import android.view.WindowManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
@@ -51,8 +52,8 @@ public class MainActivity extends Activity {
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            getWindow().setStatusBarColor(Color.parseColor("#0A0E14"));
-            getWindow().setNavigationBarColor(Color.parseColor("#0A0E14"));
+            getWindow().setStatusBarColor(Color.parseColor("#000000"));
+            getWindow().setNavigationBarColor(Color.parseColor("#000000"));
         }
 
         requestNeededPermissions();
@@ -61,7 +62,7 @@ public class MainActivity extends Activity {
         int port = server.start();
 
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#0A0E14"));
+        webView.setBackgroundColor(Color.parseColor("#000000"));
         setContentView(webView);
 
         WebSettings settings = webView.getSettings();
@@ -212,6 +213,38 @@ public class MainActivity extends Activity {
     }
 
     public class NativeBridge {
+        @JavascriptInterface
+        public void setTheme(String mode) {
+            final boolean isLight = "light".equalsIgnoreCase(mode);
+            runOnUiThread(() -> {
+                try {
+                    int bg = Color.parseColor(isLight ? "#F5F5F7" : "#000000");
+                    if (webView != null) webView.setBackgroundColor(bg);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        getWindow().setStatusBarColor(bg);
+                        getWindow().setNavigationBarColor(bg);
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        View decor = getWindow().getDecorView();
+                        int flags = decor.getSystemUiVisibility();
+                        if (isLight) {
+                            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                            }
+                        } else {
+                            flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                            }
+                        }
+                        decor.setSystemUiVisibility(flags);
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
         @JavascriptInterface
         public String getLanUrl() {
             int port = server != null ? server.getPort() : 47891;

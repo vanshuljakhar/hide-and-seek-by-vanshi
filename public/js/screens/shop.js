@@ -89,8 +89,8 @@ function renderMissions(listEl, profile, app, redraw) {
         <div class="shop-info">
           <strong>🎯 ${m.title}</strong>
           <small>${m.desc} · <b>${cur}/${m.goal}</b></small>
-          <div style="height:7px;border-radius:99px;background:#0a0e14;overflow:hidden;margin:4px 0">
-            <i style="display:block;height:100%;width:${pct}%;background:var(--lime)"></i>
+          <div style="height:7px;border-radius:99px;background:var(--track-bg);overflow:hidden;margin:4px 0">
+            <i style="display:block;height:100%;width:${pct}%;background:var(--lime);border-radius:99px"></i>
           </div>
           <span class="shop-tag coins">+${m.coins} Coins &amp; +${m.diamonds} Diamonds</span>
         </div>

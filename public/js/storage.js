@@ -53,12 +53,35 @@ function defaultProfile() {
       sfx: true,
       haptic: true,
       mapMode: "auto",
+      theme: "dark", // "dark" (Matte Black AMOLED) | "light" (Apple Light)
       serverUrl: typeof window !== "undefined" && window.VanshiNative ? PERMANENT_SERVER_URL : "",
     },
   };
 }
 
 let cached = null;
+let themeAnimTimer = null;
+
+export function applyTheme(theme = "dark", animate = false) {
+  const mode = theme === "light" ? "light" : "dark";
+  if (typeof document !== "undefined") {
+    const rootEl = document.documentElement;
+    if (animate) {
+      rootEl.classList.add("theme-transition");
+      clearTimeout(themeAnimTimer);
+      themeAnimTimer = setTimeout(() => rootEl.classList.remove("theme-transition"), 300);
+    }
+    rootEl.dataset.theme = mode;
+    const meta = document.getElementById("meta-theme-color");
+    if (meta) meta.setAttribute("content", mode === "light" ? "#f5f5f7" : "#000000");
+  }
+  if (typeof window !== "undefined" && window.VanshiNative && typeof window.VanshiNative.setTheme === "function") {
+    try {
+      window.VanshiNative.setTheme(mode);
+    } catch {}
+  }
+  return mode;
+}
 
 export function loadProfile() {
   if (cached) return cached;
@@ -89,12 +112,14 @@ export function loadProfile() {
     cached = defaultProfile();
   }
   setAudioPrefs(cached.prefs.sfx, cached.prefs.haptic);
+  applyTheme(cached.prefs.theme || "dark", false);
   return cached;
 }
 
 export function saveProfile(profile) {
   cached = profile;
   setAudioPrefs(profile.prefs.sfx, profile.prefs.haptic);
+  applyTheme(profile.prefs.theme || "dark", false);
   try {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
   } catch {}

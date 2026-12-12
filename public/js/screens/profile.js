@@ -116,8 +116,18 @@ export function renderProfileScreen(root, app, opts = {}) {
         </section>
 
         <!-- Preferences & Guide -->
-        <section style="display:grid;gap:8px">
-          <h3 style="margin:0">SETTINGS &amp; GUIDE</h3>
+        <section style="display:grid;gap:10px">
+          <h3 style="margin:0">APPEARANCE &amp; SETTINGS</h3>
+          <div class="pref-row" style="display:grid;gap:10px">
+            <div>
+              <b>App Theme</b>
+              <div class="small muted">Matte Black AMOLED or Crisp Apple Light Glass</div>
+            </div>
+            <div class="shop-tabs" style="margin:0">
+              <button type="button" class="${(profile.prefs.theme || "dark") === "dark" ? "on" : ""}" id="pref-theme-dark">🌑 AMOLED Black</button>
+              <button type="button" class="${profile.prefs.theme === "light" ? "on" : ""}" id="pref-theme-light">☀️ Apple Light</button>
+            </div>
+          </div>
           <div class="pref-row">
             <div>
               <b>Sound Effects</b>
@@ -165,6 +175,18 @@ export function renderProfileScreen(root, app, opts = {}) {
     root.querySelector("#prof-edit-ob")?.addEventListener("click", () => {
       playTap();
       openCustomStudio(app, draw);
+    });
+
+    root.querySelector("#pref-theme-dark")?.addEventListener("click", () => {
+      app.setThemeMode("dark");
+      app.toast("🌑 Matte Black AMOLED active");
+      draw();
+    });
+
+    root.querySelector("#pref-theme-light")?.addEventListener("click", () => {
+      app.setThemeMode("light");
+      app.toast("☀️ Apple Light UI active");
+      draw();
     });
 
     root.querySelector("#pref-sfx")?.addEventListener("click", () => {

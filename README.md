@@ -4,8 +4,12 @@ A custom real-world outdoor multiplayer hide-and-seek web & Android app — buil
 
 **Live 24/7 Server:** `https://hide-and-seek-by-vanshi.onrender.com`
 
-## Features (v3.0 Ultimate Outdoor Upgrade)
+## Features (v4.0 Apple Music Liquid Glass · AMOLED Black & Apple Light)
 
+- **Dual Theme Engine (Matte Black AMOLED + Crisp Apple Light)**:
+  - True `#000000` pitch-black AMOLED OLED surfaces with frosted translucent **Liquid Glass** (`backdrop-filter: blur(28px) saturate(190%)`), specular hairline borders, and ambient radial glows.
+  - Instant 1-tap toggle between **🌑 Matte Black AMOLED** and **☀️ Apple Light** (`#F5F5F7` pearl surfaces + milky frosted glass) right in the Safehouse top bar and Profile → Appearance, syncing native Android Status Bar & Nav Bar colors + zero-FOUC boot.
+  - **Apple Music–Inspired Smoothness & Performance**: Floating Liquid Glass pill navigation dock, floating "Now Playing" active-round glass bar, iOS spring physics transitions (`cubic-bezier(0.22, 1, 0.36, 1)`), `Plus Jakarta Sans` + `tabular-nums`, and `content-visibility: auto` for buttery 60–120fps scrolling.
 - **Cheat-Proof Catch Verification & Forensic Mugshot Stamp**:
   - Server-side GPS range enforcement (`catch_max_m` + 15m real-world GPS jitter grace) prevents fake remote catches.
   - Real camera shutter required in live multiplayer (Quick Snap auto-hidden when camera stream locks), stamping a **forensic mugshot watermark bar** (`HIDE & SEEK BY VANSHI · CASE VNS-### · 📍 Xm GPS VERIFIED · HH:MM:SS`) onto every captured photo.

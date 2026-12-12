@@ -37,10 +37,13 @@ export function renderSafehouse(root, app) {
           <span class="sh-brand-sub">${APP_BYLINE}</span>
         </div>
         <div class="sh-top-actions">
+          <button type="button" class="sh-theme-btn" id="sh-theme-btn" aria-label="Switch theme" title="Switch AMOLED Black / Apple Light">
+            ${profile.prefs?.theme === "light" ? "🌙" : "☀️"}
+          </button>
           <button type="button" class="sh-streak" id="sh-streak-btn" aria-label="Your streak">
             <svg class="sh-flame" viewBox="0 0 28 36" fill="none">
-              <path d="M14 2 C19 10 25 14 25 22 C25 29 20 34 14 34 C8 34 3 29 3 22 C3 16 7 12 9 9 C9 13 11 14 12 14 C11 9 12 5 14 2 Z" fill="#c8f963"/>
-              <path d="M14 14 C17 18 19 21 19 25 C19 28.5 16.8 31 14 31 C11.2 31 9 28.5 9 25 C9 22 11 19 14 14 Z" fill="#f7ffcf"/>
+              <path d="M14 2 C19 10 25 14 25 22 C25 29 20 34 14 34 C8 34 3 29 3 22 C3 16 7 12 9 9 C9 13 11 14 12 14 C11 9 12 5 14 2 Z" fill="currentColor"/>
+              <path d="M14 14 C17 18 19 21 19 25 C19 28.5 16.8 31 14 31 C11.2 31 9 28.5 9 25 C9 22 11 19 14 14 Z" fill="#ffffff" fill-opacity="0.82"/>
             </svg>
             <span class="sh-streak-copy">
               <strong>${profile.streak || 1}</strong>
@@ -183,6 +186,9 @@ export function renderSafehouse(root, app) {
     playTap();
     openRankModal(profile);
   });
+  root.querySelector("#sh-theme-btn")?.addEventListener("click", () => {
+    app.toggleTheme();
+  });
   root.querySelector("#sh-streak-btn")?.addEventListener("click", () => {
     playTap();
     app.toast(`🔥 ${profile.streak || 1}-round streak! Play daily to keep it glowing!`);
@@ -227,11 +233,11 @@ function openRankModal(profile) {
 
           <h3>Rank Card Frames</h3>
           <div class="row" style="gap:10px">
-            <div style="flex:1;position:relative;overflow:hidden;border-radius:12px;padding:12px;text-align:center" class="fin-silver">
+            <div style="flex:1;position:relative;overflow:hidden;border-radius:16px;padding:12px;text-align:center" class="fin-silver">
               <strong style="font:900 1.35rem var(--display);display:block">SILVER</strong>
               <span style="font-size:.78rem;font-weight:700">${profile.points >= 15 ? "✓ UNLOCKED" : "🔒 15 PTS"}</span>
             </div>
-            <div style="flex:1;position:relative;overflow:hidden;border-radius:12px;padding:12px;text-align:center" class="fin-gold">
+            <div style="flex:1;position:relative;overflow:hidden;border-radius:16px;padding:12px;text-align:center" class="fin-gold">
               <strong style="font:900 1.35rem var(--display);display:block">GOLD</strong>
               <span style="font-size:.78rem;font-weight:700">${profile.points >= 60 ? "✓ UNLOCKED" : "🔒 60 PTS"}</span>
             </div>
@@ -268,7 +274,7 @@ export function openHowToPlayModal() {
             <li><b>Shrinking Circle &amp; Mugshots:</b> Stay inside the white ring! Get close to a Runner and tap <b>📸 CATCH</b> to snap their mugshot and slam your equipped Bust Move!</li>
             <li><b>Funky Skins &amp; Daily Missions:</b> Pick from 16 funky Oddballs (or customize patterns &amp; neon auras in <b>✨ Studio</b>) and claim Coins &amp; Diamonds in <b>Shop → Missions</b>!</li>
           </ol>
-          <div style="padding:10px 12px;border-radius:12px;background:#1a222d;border:1px solid var(--line);font-size:.82rem;color:var(--muted)">
+          <div style="padding:12px 14px;border-radius:16px;background:var(--glass-subtle);border:1px solid var(--glass-rim);font-size:.82rem;color:var(--muted)">
             <b style="color:var(--cyan)">Play Safe:</b> Stick to safe public areas (parks, campuses, malls). Keep off roads, never trespass, and live GPS is deleted as soon as the round ends.
           </div>
         </div>

@@ -1457,7 +1457,7 @@ class VanshiHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/health":
-            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "version": "3.0", "rooms": len(HUB.rooms)})
+            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "version": "4.0", "rooms": len(HUB.rooms)})
             return
 
         if path.startswith("/api/rooms/"):
