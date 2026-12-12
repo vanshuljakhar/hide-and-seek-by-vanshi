@@ -207,12 +207,25 @@ class LocalSoloRoom {
     Object.assign(this.settings, patch);
   }
 
-  recenterOrigin(loc) {
-    if (!loc || this.status !== "lobby") return;
+  recenterOrigin(loc, forceInitial = false) {
+    if (!loc) return;
+    const isDefaultOrigin =
+      Math.abs(this.center.lat - DEFAULT_ORIGIN.lat) < 0.0005 &&
+      Math.abs(this.center.lng - DEFAULT_ORIGIN.lng) < 0.0005;
+    if (this.status !== "lobby" && !(forceInitial && isDefaultOrigin)) return;
+    const oldCenter = { ...this.center };
     this.center = { lat: loc.lat, lng: loc.lng };
     for (const p of this.players.values()) {
-      p.loc = p.id === this.myId ? { ...this.center } : offsetMeters(this.center, (Math.random() - 0.5) * 28, (Math.random() - 0.5) * 28);
-      p.lastSeen = { ...p.loc };
+      if (this.status === "lobby") {
+        p.loc = p.id === this.myId ? { ...this.center } : offsetMeters(this.center, (Math.random() - 0.5) * 28, (Math.random() - 0.5) * 28);
+      } else if (p.id === this.myId) {
+        p.loc = { ...this.center };
+      } else if (p.loc) {
+        const dLat = p.loc.lat - oldCenter.lat;
+        const dLng = p.loc.lng - oldCenter.lng;
+        p.loc = { lat: this.center.lat + dLat, lng: this.center.lng + dLng };
+      }
+      if (p.loc) p.lastSeen = { ...p.loc };
     }
   }
 
@@ -798,8 +811,8 @@ export class GameClient {
     this.gpsError = "";
 
     if (this.mode === "solo" && this.solo) {
+      this.solo.recenterOrigin(this.lastGps, true);
       if (this.solo.status === "lobby") {
-        this.solo.recenterOrigin(this.lastGps);
         this._emit(this.solo.snapshot());
       } else if (!this.manualMove) {
         this.solo.setMyLocation(this.lastGps);

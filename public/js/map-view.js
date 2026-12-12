@@ -24,11 +24,11 @@ export class GameMapView {
     this.onTapMove = onTapMove;
     this.onTapPickup = onTapPickup;
     this.getGpsAccuracy = getGpsAccuracy;
-    this.mode = !preferTactical && typeof window.L !== "undefined" ? "leaflet-dark" : "tactical";
+    this.mode = !preferTactical && typeof window.L !== "undefined" ? "leaflet-streets" : "tactical";
     this.leafletMap = null;
     this.layers = {};
     this.lastSnap = null;
-    this.hasFit = false;
+    this.fittedCenter = null;
     this._waitLeafletTimer = null;
     this._init();
 
@@ -40,7 +40,7 @@ export class GameMapView {
         if (typeof window.L !== "undefined") {
           clearInterval(this._waitLeafletTimer);
           this._waitLeafletTimer = null;
-          this.setMode("leaflet-dark");
+          this.setMode("leaflet-streets");
         } else if (tries >= 24) {
           clearInterval(this._waitLeafletTimer);
           this._waitLeafletTimer = null;
@@ -50,7 +50,7 @@ export class GameMapView {
   }
 
   isLeaflet() {
-    return this.mode === "leaflet-dark" || this.mode === "leaflet-light";
+    return this.mode === "leaflet-streets" || this.mode === "leaflet-dark" || this.mode === "leaflet-sat";
   }
 
   _init() {
@@ -69,14 +69,26 @@ export class GameMapView {
           center: [initCenter.lat, initCenter.lng],
           zoom: 17,
         });
-        const tileUrl =
-          this.mode === "leaflet-light"
-            ? "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-            : "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
-        L.tileLayer(tileUrl, {
-          maxZoom: 20,
-          subdomains: this.mode === "leaflet-light" ? "abc" : "abcd",
-        }).addTo(this.leafletMap);
+
+        if (this.mode === "leaflet-sat") {
+          L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+            maxZoom: 19,
+          }).addTo(this.leafletMap);
+          L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png", {
+            maxZoom: 20,
+            subdomains: "abcd",
+          }).addTo(this.leafletMap);
+        } else if (this.mode === "leaflet-dark") {
+          L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+            maxZoom: 20,
+            subdomains: "abcd",
+          }).addTo(this.leafletMap);
+        } else {
+          L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+            maxZoom: 20,
+            subdomains: "abcd",
+          }).addTo(this.leafletMap);
+        }
 
         this.layers.zoneGroup = L.layerGroup().addTo(this.leafletMap);
         this.layers.fxGroup = L.layerGroup().addTo(this.leafletMap);
@@ -113,19 +125,19 @@ export class GameMapView {
   }
 
   cycleMode() {
-    const order = typeof window.L !== "undefined" ? ["leaflet-dark", "leaflet-light", "tactical"] : ["tactical"];
+    const order = typeof window.L !== "undefined" ? ["leaflet-streets", "leaflet-sat", "leaflet-dark", "tactical"] : ["tactical"];
     const idx = order.indexOf(this.mode);
     const next = order[(idx + 1) % order.length];
     this.setMode(next);
   }
 
   setMode(mode) {
-    const wantsLeaflet = mode === "leaflet" || mode === "leaflet-dark" || mode === "leaflet-light";
+    const wantsLeaflet = mode === "leaflet" || mode === "leaflet-streets" || mode === "leaflet-dark" || mode === "leaflet-sat";
     const resolved = wantsLeaflet
       ? typeof window.L !== "undefined"
-        ? mode === "leaflet-light"
-          ? "leaflet-light"
-          : "leaflet-dark"
+        ? mode === "leaflet"
+          ? "leaflet-streets"
+          : mode
         : "tactical"
       : "tactical";
     if (resolved === this.mode && (this.leafletMap || this.svg)) return;
@@ -134,7 +146,7 @@ export class GameMapView {
       this.leafletMap = null;
     }
     this.mode = resolved;
-    this.hasFit = false;
+    this.fittedCenter = null;
     this._init();
     if (this.lastSnap) this.update(this.lastSnap);
   }
@@ -168,24 +180,29 @@ export class GameMapView {
     if (circle) {
       L.circle([circle.center.lat, circle.center.lng], {
         radius: circle.radius,
-        color: this.mode === "leaflet-light" ? "#0a0e14" : "#ffffff",
-        weight: 3,
+        color: this.mode === "leaflet-streets" ? "#0a0e14" : "#ffffff",
+        weight: 3.5,
         fillColor: "#c8f963",
-        fillOpacity: 0.08,
+        fillOpacity: 0.1,
       }).addTo(zoneGroup);
 
       if (circle.nextCenter && circle.nextRadius) {
         L.circle([circle.nextCenter.lat, circle.nextCenter.lng], {
           radius: circle.nextRadius,
-          color: "#c8f963",
-          weight: 2,
+          color: this.mode === "leaflet-streets" ? "#4e7a00" : "#c8f963",
+          weight: 2.5,
           dashArray: "7 7",
           fillOpacity: 0,
         }).addTo(zoneGroup);
       }
 
-      if (!this.hasFit) {
-        this.hasFit = true;
+      // Auto-fit on first render OR if real GPS just locked & relocated the safe zone!
+      const shifted =
+        !this.fittedCenter ||
+        Math.abs(this.fittedCenter.lat - circle.center.lat) > 0.003 ||
+        Math.abs(this.fittedCenter.lng - circle.center.lng) > 0.003;
+      if (shifted) {
+        this.fittedCenter = { lat: circle.center.lat, lng: circle.center.lng };
         const bounds = L.latLng(circle.center.lat, circle.center.lng).toBounds(circle.radius * 2.4);
         this.leafletMap.fitBounds(bounds, { padding: [36, 36] });
       }

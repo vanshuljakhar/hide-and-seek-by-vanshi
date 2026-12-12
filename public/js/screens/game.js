@@ -284,10 +284,12 @@ export class GameScreenController {
   _syncToggleLabel() {
     if (this.els.mapToggle && this.mapView) {
       this.els.mapToggle.textContent =
-        this.mapView.mode === "leaflet-dark"
-          ? "🌙 Dark Streets"
-          : this.mapView.mode === "leaflet-light"
+        this.mapView.mode === "leaflet-streets"
           ? "🗺️ Street Map"
+          : this.mapView.mode === "leaflet-sat"
+          ? "🛰️ Satellite"
+          : this.mapView.mode === "leaflet-dark"
+          ? "🌙 Dark Streets"
           : "📡 Offline Radar";
     }
     if (this.els.gpsPill) {
