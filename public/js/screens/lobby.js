@@ -147,7 +147,7 @@ export function openSoloSetupModal(app) {
             <button type="button" class="sheet-close" id="sm-close">✕</button>
           </div>
           <div class="sheet-scroll">
-            <p class="small muted">Play an instant full Hide &amp; Seek round against 5 smart AI bots! Tap anywhere on the map (or use the D-pad) to move, use Sonar &amp; Missiles, and capture mugshots.</p>
+            <p class="small muted">Play an instant Hide &amp; Seek round on your <b>real-world Live GPS street map</b> against 5 smart AI bots! Walk outside for real with GPS — or tap the <b>🛰️ GPS</b> pill anytime to toggle Indoor D-Pad mode.</p>
             <div class="field">
               <label for="sm-name">Your Name</label>
               <input id="sm-name" type="text" maxlength="20" placeholder="Vanshi" value="${escapeAttr(profile.name || "Vanshi")}" />
@@ -275,6 +275,28 @@ export function renderLobbyScreen(root, app, snap) {
         </div>
       </section>
 
+      <!-- Live GPS Lock Status -->
+      <section class="lb-feel" style="border-color:${app.client.gpsState === "locked" ? "var(--lime)" : app.client.gpsState === "denied" || app.client.gpsState === "error" ? "var(--coral)" : "var(--amber)"}">
+        <div class="lb-feel-sum">
+          <span class="lb-feel-ico">${app.client.gpsState === "locked" ? "🛰️" : app.client.gpsState === "denied" || app.client.gpsState === "error" ? "📍" : "⏳"}</span>
+          <div style="min-width:0">
+            <span class="lb-feel-name">${
+              app.client.gpsState === "locked"
+                ? `LIVE GPS LOCKED (±${app.client.gpsAccuracy || 5}m)`
+                : app.client.gpsState === "denied"
+                ? "GPS PERMISSION NEEDED"
+                : "LOCKING LIVE GPS…"
+            }</span>
+            <span class="lb-feel-detail">${
+              app.client.gpsState === "locked"
+                ? "Safe zone is centered on your real location — walk outdoors to move!"
+                : app.client.gpsError || "Allow Location access so the game tracks you on real streets"
+            }</span>
+          </div>
+        </div>
+        <button type="button" class="lb-feel-btn" id="lb-gps-retry">${app.client.gpsState === "locked" ? "RE-LOCK" : "ENABLE"}</button>
+      </section>
+
       <!-- Game Feel & Rules Summary -->
       <section class="lb-feel">
         <div class="lb-feel-sum">
@@ -366,6 +388,12 @@ export function renderLobbyScreen(root, app, snap) {
       await app.client.kickPlayer(btn.dataset.kick);
     })
   );
+
+  root.querySelector("#lb-gps-retry")?.addEventListener("click", () => {
+    playTap();
+    app.client.retryGps();
+    app.toast("📡 Locking your live GPS location…");
+  });
 
   root.querySelector("#lb-edit-feel")?.addEventListener("click", () => {
     playTap();

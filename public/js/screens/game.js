@@ -49,7 +49,10 @@ export class GameScreenController {
     this.root.innerHTML = `
       <main class="game-screen" id="gs-root">
         <div class="map-layer" id="gs-map"></div>
-        <button type="button" class="map-mode-pill" id="gs-map-toggle">🗺️ Switch Map</button>
+        <div style="position:absolute;top:calc(var(--hud-top) + 64px);left:12px;z-index:25;display:flex;gap:6px;flex-wrap:wrap;pointer-events:auto">
+          <button type="button" class="map-mode-pill" id="gs-map-toggle" style="position:static">🗺️ Dark Streets</button>
+          <button type="button" class="map-mode-pill" id="gs-gps-pill" style="position:static;border-color:var(--lime);color:var(--lime)">🛰️ Live GPS</button>
+        </div>
 
         <div class="hud" id="gs-hud">
           <div class="hud-final-glow" id="h-final-glow" style="display:none" aria-hidden="true"></div>
@@ -137,6 +140,7 @@ export class GameScreenController {
     this.els = {
       gsRoot: q("#gs-root"),
       mapToggle: q("#gs-map-toggle"),
+      gpsPill: q("#gs-gps-pill"),
       finalGlow: q("#h-final-glow"),
       role: q("#h-role"),
       roleTxt: q("#h-role-txt"),
@@ -171,10 +175,12 @@ export class GameScreenController {
       unread: q("#h-unread"),
     };
 
+    // Always prefer real-world Live Street Map first (both Live Multiplayer AND Solo vs Bots!)
     this.mapView = new GameMapView(q("#gs-map"), {
-      preferTactical: profile.prefs.mapMode === "tactical" || this.app.client.mode === "solo",
+      preferTactical: profile.prefs.mapMode === "tactical",
+      getGpsAccuracy: () => (this.app.client.gpsState === "locked" ? this.app.client.gpsAccuracy : null),
       onTapMove: (loc) => {
-        if (this.app.client.mode === "solo" || this.app.client.manualMove) {
+        if (this.app.client.manualMove) {
           this.app.client.pushLocation(loc);
         }
       },
@@ -184,7 +190,25 @@ export class GameScreenController {
     this._syncToggleLabel();
     this.els.mapToggle?.addEventListener("click", () => {
       playTap();
-      this.mapView.setMode(this.mapView.mode === "leaflet" ? "tactical" : "leaflet");
+      this.mapView.cycleMode();
+      this._syncToggleLabel();
+    });
+
+    this.els.gpsPill?.addEventListener("click", () => {
+      playTap();
+      const c = this.app.client;
+      if (c.gpsState === "denied" || c.gpsState === "error") {
+        c.retryGps();
+        this.app.toast("📡 Requesting live GPS lock…");
+      } else if (c.mode === "solo") {
+        c.manualMove = !c.manualMove;
+        this.app.toast(c.manualMove ? "🎮 Indoor Test Mode: tap map or hold D-pad to walk" : "🛰️ Live GPS Walk ON — move outdoors to move your Oddball!");
+        if (!c.manualMove && c.lastGps) c.pushLocation(c.lastGps);
+      } else {
+        c.retryGps();
+        this.mapView?.recenter();
+        this.app.toast(c.gpsState === "locked" ? `🛰️ Live GPS locked (±${c.gpsAccuracy || 5}m)!` : "📡 Locking your live GPS…");
+      }
       this._syncToggleLabel();
     });
 
@@ -258,9 +282,35 @@ export class GameScreenController {
   }
 
   _syncToggleLabel() {
-    if (!this.els.mapToggle || !this.mapView) return;
-    const tip = this.app.client.mode === "solo" ? " · Tap map to walk" : "";
-    this.els.mapToggle.textContent = this.mapView.mode === "leaflet" ? `🛰️ Live Map${tip}` : `📡 Tactical Radar${tip}`;
+    if (this.els.mapToggle && this.mapView) {
+      this.els.mapToggle.textContent =
+        this.mapView.mode === "leaflet-dark"
+          ? "🌙 Dark Streets"
+          : this.mapView.mode === "leaflet-light"
+          ? "🗺️ Street Map"
+          : "📡 Offline Radar";
+    }
+    if (this.els.gpsPill) {
+      const c = this.app.client;
+      if (c.manualMove) {
+        this.els.gpsPill.textContent = "🎮 D-Pad Walk (Tap for GPS)";
+        this.els.gpsPill.style.borderColor = "var(--cyan)";
+        this.els.gpsPill.style.color = "var(--cyan)";
+      } else if (c.gpsState === "locked") {
+        const acc = c.gpsAccuracy ? ` ±${c.gpsAccuracy}m` : "";
+        this.els.gpsPill.textContent = c.mode === "solo" ? `🛰️ Live GPS${acc} · Tap for D-Pad` : `🛰️ Live GPS${acc}`;
+        this.els.gpsPill.style.borderColor = "var(--lime)";
+        this.els.gpsPill.style.color = "var(--lime)";
+      } else if (c.gpsState === "denied" || c.gpsState === "error") {
+        this.els.gpsPill.textContent = "📍 Tap to Enable GPS";
+        this.els.gpsPill.style.borderColor = "var(--coral)";
+        this.els.gpsPill.style.color = "var(--coral)";
+      } else {
+        this.els.gpsPill.textContent = "⏳ Locking GPS…";
+        this.els.gpsPill.style.borderColor = "var(--amber)";
+        this.els.gpsPill.style.color = "var(--amber)";
+      }
+    }
   }
 
   update(snap) {
@@ -415,7 +465,8 @@ export class GameScreenController {
       e.zone.style.display = "none";
     }
 
-    e.dpad.style.display = this.app.client.mode === "solo" || this.app.client.manualMove ? "" : "none";
+    this._syncToggleLabel();
+    e.dpad.style.display = this.app.client.manualMove ? "" : "none";
 
     e.badge.className = `hud-badge${isSeeker ? " is-seeker" : me.health < 40 ? " is-low" : ""}`;
     e.badge.style.setProperty("--p", `${Math.round(me.health)}%`);

@@ -18,36 +18,64 @@ function deltaToLatLng(origin, dx, dy) {
 }
 
 export class GameMapView {
-  constructor(container, { preferTactical = false, onTapMove = null, onTapPickup = null } = {}) {
+  constructor(container, { preferTactical = false, onTapMove = null, onTapPickup = null, getGpsAccuracy = null } = {}) {
     this.container = container;
     this.preferTactical = preferTactical;
     this.onTapMove = onTapMove;
     this.onTapPickup = onTapPickup;
-    this.mode = !preferTactical && typeof window.L !== "undefined" ? "leaflet" : "tactical";
+    this.getGpsAccuracy = getGpsAccuracy;
+    this.mode = !preferTactical && typeof window.L !== "undefined" ? "leaflet-dark" : "tactical";
     this.leafletMap = null;
     this.layers = {};
     this.lastSnap = null;
     this.hasFit = false;
+    this._waitLeafletTimer = null;
     this._init();
+
+    // If Leaflet script is still downloading on mobile data, auto-upgrade to real street map the moment it arrives!
+    if (!preferTactical && this.mode === "tactical") {
+      let tries = 0;
+      this._waitLeafletTimer = setInterval(() => {
+        tries += 1;
+        if (typeof window.L !== "undefined") {
+          clearInterval(this._waitLeafletTimer);
+          this._waitLeafletTimer = null;
+          this.setMode("leaflet-dark");
+        } else if (tries >= 24) {
+          clearInterval(this._waitLeafletTimer);
+          this._waitLeafletTimer = null;
+        }
+      }, 250);
+    }
+  }
+
+  isLeaflet() {
+    return this.mode === "leaflet-dark" || this.mode === "leaflet-light";
   }
 
   _init() {
     this.container.innerHTML = "";
-    if (this.mode === "leaflet") {
+    this.container.classList.remove("tactical-map");
+    if (this.isLeaflet() && typeof window.L !== "undefined") {
       try {
         const div = document.createElement("div");
         div.style.cssText = "width:100%;height:100%";
         this.container.appendChild(div);
         const L = window.L;
+        const initCenter = this.lastSnap?.me?.loc || this.lastSnap?.circle?.center || this.lastSnap?.center || { lat: 28.6139, lng: 77.209 };
         this.leafletMap = L.map(div, {
           zoomControl: false,
           attributionControl: false,
-          center: [28.6139, 77.209],
-          zoom: 16,
+          center: [initCenter.lat, initCenter.lng],
+          zoom: 17,
         });
-        L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+        const tileUrl =
+          this.mode === "leaflet-light"
+            ? "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+            : "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
+        L.tileLayer(tileUrl, {
           maxZoom: 20,
-          subdomains: "abcd",
+          subdomains: this.mode === "leaflet-light" ? "abc" : "abcd",
         }).addTo(this.leafletMap);
 
         this.layers.zoneGroup = L.layerGroup().addTo(this.leafletMap);
@@ -84,11 +112,28 @@ export class GameMapView {
     });
   }
 
+  cycleMode() {
+    const order = typeof window.L !== "undefined" ? ["leaflet-dark", "leaflet-light", "tactical"] : ["tactical"];
+    const idx = order.indexOf(this.mode);
+    const next = order[(idx + 1) % order.length];
+    this.setMode(next);
+  }
+
   setMode(mode) {
-    const next = mode === "leaflet" && typeof window.L !== "undefined" ? "leaflet" : "tactical";
-    if (next === this.mode) return;
-    this.destroy();
-    this.mode = next;
+    const wantsLeaflet = mode === "leaflet" || mode === "leaflet-dark" || mode === "leaflet-light";
+    const resolved = wantsLeaflet
+      ? typeof window.L !== "undefined"
+        ? mode === "leaflet-light"
+          ? "leaflet-light"
+          : "leaflet-dark"
+        : "tactical"
+      : "tactical";
+    if (resolved === this.mode && (this.leafletMap || this.svg)) return;
+    if (this.leafletMap) {
+      this.leafletMap.remove();
+      this.leafletMap = null;
+    }
+    this.mode = resolved;
     this.hasFit = false;
     this._init();
     if (this.lastSnap) this.update(this.lastSnap);
@@ -96,7 +141,7 @@ export class GameMapView {
 
   recenter() {
     if (!this.lastSnap) return;
-    if (this.mode === "leaflet" && this.leafletMap) {
+    if (this.isLeaflet() && this.leafletMap) {
       const target = this.lastSnap.me?.loc || this.lastSnap.circle?.center || this.lastSnap.center;
       if (target) this.leafletMap.setView([target.lat, target.lng], 17, { animate: true });
     }
@@ -104,7 +149,7 @@ export class GameMapView {
 
   update(snap) {
     this.lastSnap = snap;
-    if (this.mode === "leaflet" && this.leafletMap) {
+    if (this.isLeaflet() && this.leafletMap) {
       this._renderLeaflet(snap);
     } else {
       this._renderTactical(snap);
@@ -123,10 +168,10 @@ export class GameMapView {
     if (circle) {
       L.circle([circle.center.lat, circle.center.lng], {
         radius: circle.radius,
-        color: "#ffffff",
+        color: this.mode === "leaflet-light" ? "#0a0e14" : "#ffffff",
         weight: 3,
         fillColor: "#c8f963",
-        fillOpacity: 0.06,
+        fillOpacity: 0.08,
       }).addTo(zoneGroup);
 
       if (circle.nextCenter && circle.nextRadius) {
@@ -144,6 +189,18 @@ export class GameMapView {
         const bounds = L.latLng(circle.center.lat, circle.center.lng).toBounds(circle.radius * 2.4);
         this.leafletMap.fitBounds(bounds, { padding: [36, 36] });
       }
+    }
+
+    // Live GPS accuracy ring around your real position
+    const acc = typeof this.getGpsAccuracy === "function" ? this.getGpsAccuracy() : null;
+    if (snap.me?.loc && acc && acc > 2 && acc < 150) {
+      L.circle([snap.me.loc.lat, snap.me.loc.lng], {
+        radius: acc,
+        color: "#5bd6ff",
+        weight: 1.5,
+        fillColor: "#5bd6ff",
+        fillOpacity: 0.14,
+      }).addTo(fxGroup);
     }
 
     if (snap.sonarPulse) {
@@ -328,6 +385,10 @@ export class GameMapView {
   }
 
   destroy() {
+    if (this._waitLeafletTimer) {
+      clearInterval(this._waitLeafletTimer);
+      this._waitLeafletTimer = null;
+    }
     if (this.leafletMap) {
       this.leafletMap.remove();
       this.leafletMap = null;

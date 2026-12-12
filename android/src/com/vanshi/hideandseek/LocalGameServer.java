@@ -551,6 +551,10 @@ public class LocalGameServer {
                         p.lng = body.optDouble("lng", p.lng);
                         p.hasLoc = true;
                         p.heading = body.optDouble("heading", p.heading);
+                        if (r.status.equals("lobby") && uid.equals(r.hostId) && body.optBoolean("recenter", false)) {
+                            r.centerLat = p.lat;
+                            r.centerLng = p.lng;
+                        }
                         broadcast(r);
                     }
                     JSONObject ok = new JSONObject();

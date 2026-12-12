@@ -207,6 +207,15 @@ class LocalSoloRoom {
     Object.assign(this.settings, patch);
   }
 
+  recenterOrigin(loc) {
+    if (!loc || this.status !== "lobby") return;
+    this.center = { lat: loc.lat, lng: loc.lng };
+    for (const p of this.players.values()) {
+      p.loc = p.id === this.myId ? { ...this.center } : offsetMeters(this.center, (Math.random() - 0.5) * 28, (Math.random() - 0.5) * 28);
+      p.lastSeen = { ...p.loc };
+    }
+  }
+
   start(rolePref = "random") {
     const t = Date.now();
     this.status = "running";
@@ -747,6 +756,9 @@ export class GameClient {
     this.soloTimer = null;
     this.geoWatch = null;
     this.lastGps = null;
+    this.gpsState = "idle"; // "idle" | "locking" | "locked" | "denied" | "error"
+    this.gpsAccuracy = null;
+    this.gpsError = "";
     this.manualMove = false;
   }
 
@@ -779,20 +791,97 @@ export class GameClient {
     return data;
   }
 
+  _onGpsFix(pos) {
+    this.lastGps = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+    this.gpsAccuracy = Math.round(pos.coords.accuracy || 0);
+    this.gpsState = "locked";
+    this.gpsError = "";
+
+    if (this.mode === "solo" && this.solo) {
+      if (this.solo.status === "lobby") {
+        this.solo.recenterOrigin(this.lastGps);
+        this._emit(this.solo.snapshot());
+      } else if (!this.manualMove) {
+        this.solo.setMyLocation(this.lastGps);
+        this._emit(this.solo.snapshot());
+      }
+      return;
+    }
+
+    if (this.code && !this.manualMove) {
+      const inLobby = this.snap?.status === "lobby";
+      this.pushLocation(this.lastGps, pos.coords.heading || 0, inLobby);
+    }
+  }
+
+  _onGpsError(err) {
+    if (err && err.code === 1) {
+      this.gpsState = "denied";
+      this.gpsError = "Location permission denied — enable GPS in browser/phone settings";
+    } else {
+      this.gpsState = "error";
+      this.gpsError = "Waiting for GPS signal (step near a window or outdoors)";
+    }
+    if (this.snap) this._emit(this.snap);
+  }
+
   startGps() {
-    if (this.geoWatch !== null || !navigator.geolocation) return;
+    if (!navigator.geolocation) {
+      this.gpsState = "error";
+      this.gpsError = "GPS not supported on this browser";
+      return;
+    }
+    if (this.geoWatch !== null) return;
+    if (this.gpsState !== "locked") this.gpsState = "locking";
     try {
       this.geoWatch = navigator.geolocation.watchPosition(
-        (pos) => {
-          this.lastGps = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-          if (!this.manualMove && this.code) {
-            this.pushLocation(this.lastGps, pos.coords.heading || 0);
-          }
-        },
-        () => {},
-        { enableHighAccuracy: true, maximumAge: 3000, timeout: 8000 }
+        (pos) => this._onGpsFix(pos),
+        (err) => this._onGpsError(err),
+        { enableHighAccuracy: true, maximumAge: 2500, timeout: 12000 }
       );
-    } catch {}
+    } catch {
+      this.gpsState = "error";
+    }
+  }
+
+  retryGps() {
+    this.stopGps();
+    this.gpsState = "locking";
+    this.manualMove = false;
+    this.startGps();
+    if (this.snap) this._emit(this.snap);
+  }
+
+  ensureGpsLock(timeoutMs = 2400) {
+    this.startGps();
+    if (this.lastGps || !navigator.geolocation) return Promise.resolve(this.lastGps);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (loc) => {
+        if (done) return;
+        done = true;
+        resolve(loc);
+      };
+      const timer = setTimeout(() => finish(this.lastGps), timeoutMs);
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            clearTimeout(timer);
+            this._onGpsFix(pos);
+            finish(this.lastGps);
+          },
+          (err) => {
+            clearTimeout(timer);
+            this._onGpsError(err);
+            finish(this.lastGps);
+          },
+          { enableHighAccuracy: true, maximumAge: 5000, timeout: timeoutMs }
+        );
+      } catch {
+        clearTimeout(timer);
+        finish(this.lastGps);
+      }
+    });
   }
 
   stopGps() {
@@ -804,10 +893,11 @@ export class GameClient {
 
   async createRemoteLobby() {
     this.disconnect();
-    this.startGps();
+    await this.ensureGpsLock(2200);
     const snap = await this._api("/api/rooms", this._profilePayload());
     this.mode = "remote";
     this.code = snap.code;
+    this.manualMove = false;
     this._emit(snap);
     this._connectSse(snap.code);
     return snap;
@@ -815,11 +905,12 @@ export class GameClient {
 
   async joinRemoteLobby(code) {
     this.disconnect();
-    this.startGps();
+    await this.ensureGpsLock(2000);
     const clean = code.trim().toUpperCase();
     const snap = await this._api(`/api/rooms/${clean}/join`, this._profilePayload());
     this.mode = "remote";
     this.code = snap.code;
+    this.manualMove = false;
     this._emit(snap);
     this._connectSse(snap.code);
     return snap;
@@ -828,10 +919,13 @@ export class GameClient {
   startSoloPractice(rolePref = "random") {
     this.disconnect();
     this.mode = "solo";
-    this.manualMove = true;
+    // Start Live GPS automatically so Solo spawns bots right around your REAL neighborhood!
+    // Users can either walk outside with live GPS OR tap the D-Pad / map for indoor testing.
+    this.manualMove = false;
     const p = loadProfile();
     this.solo = new LocalSoloRoom(p, rolePref, this.lastGps || DEFAULT_ORIGIN);
     this.code = "SOLO";
+    this.startGps();
     this._emit(this.solo.snapshot());
     this.soloTimer = setInterval(() => {
       if (!this.solo) return;
@@ -883,10 +977,16 @@ export class GameClient {
     this._emit(await this._api(`/api/rooms/${this.code}/rematch`, { playerId: loadProfile().id }));
   }
 
-  async pushLocation(loc, heading = 0) {
+  async pushLocation(loc, heading = 0, recenter = false) {
     if (!loc || !this.code) return;
     if (this.mode === "solo") { this.solo.setMyLocation(loc); this._emit(this.solo.snapshot()); return; }
-    await this._api(`/api/rooms/${this.code}/loc`, { playerId: loadProfile().id, lat: loc.lat, lng: loc.lng, heading }).catch(() => {});
+    await this._api(`/api/rooms/${this.code}/loc`, {
+      playerId: loadProfile().id,
+      lat: loc.lat,
+      lng: loc.lng,
+      heading,
+      recenter,
+    }).catch(() => {});
   }
 
   async triggerSonar() {
