@@ -1,7 +1,7 @@
 // Hide and Seek by Vanshi — Optimized 60fps Persistent-DOM Live Game Screen
 // Includes: Hold-to-Walk D-Pad, Hot/Cold Seeker Proximity, Runner Ghost Cloak & Decoy Ping, Quick Signals, Radar Missiles, Catch Camera & Claims
 
-import { QUICK_SIGNALS } from "../data.js";
+import { AUDIO_TAUNTS, POWER_CRATES, QUICK_SIGNALS } from "../data.js";
 import { GameMapView } from "../map-view.js";
 import { bearingDeg, distanceMeters, offsetMeters } from "../engine.js";
 import { renderOddballSvg, renderSyntheticMugshot } from "../oddball.js";
@@ -9,12 +9,14 @@ import { playBustMoveOverlay } from "../bust-fx.js";
 import { loadProfile } from "../storage.js";
 import {
   playBlinkPing,
+  playCratePickup,
   playDecoyDrop,
   playGhostCloak,
   playMissileLaunch,
   playShutter,
   playSonar,
   playTap,
+  playTaunt,
 } from "../audio.js";
 
 function fmtClock(ms) {
@@ -33,6 +35,7 @@ export class GameScreenController {
     this.seenCatches = new Set();
     this.lastBlinkIdx = 0;
     this.lastSonarAt = 0;
+    this.lastTauntId = null;
     this.openedClues = new Set();
     this.activeSheet = null;
     this.unreadEvents = 0;
@@ -49,8 +52,14 @@ export class GameScreenController {
     this.root.innerHTML = `
       <main class="game-screen" id="gs-root">
         <div class="map-layer" id="gs-map"></div>
+        <div id="h-smoke-veil" style="display:none;position:absolute;inset:0;z-index:12;pointer-events:none;background:radial-gradient(circle at 50% 45%, rgba(118,98,168,0.62), rgba(20,18,32,0.86));backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);place-items:center;text-align:center">
+          <div style="padding:14px 20px;border-radius:16px;background:rgba(10,14,20,0.88);border:2px solid var(--violet)">
+            <div style="font:900 1.6rem/1 var(--display);color:#d8a8ff;letter-spacing:.06em">💨 SMOKE BOMB ACTIVE!</div>
+            <div class="small muted" id="h-smoke-sec" style="margin-top:4px">Radar jammed for 8s…</div>
+          </div>
+        </div>
         <div style="position:absolute;top:calc(var(--hud-top) + 64px);left:12px;z-index:25;display:flex;gap:6px;flex-wrap:wrap;pointer-events:auto">
-          <button type="button" class="map-mode-pill" id="gs-map-toggle" style="position:static">🗺️ Dark Streets</button>
+          <button type="button" class="map-mode-pill" id="gs-map-toggle" style="position:static">🗺️ Street Map</button>
           <button type="button" class="map-mode-pill" id="gs-gps-pill" style="position:static;border-color:var(--lime);color:var(--lime)">🛰️ Live GPS</button>
         </div>
 
@@ -125,6 +134,7 @@ export class GameScreenController {
           </div>
 
           <div class="hud-controls">
+            <button type="button" class="hud-btn" id="h-taunt" title="Blast Audio Taunt">📣</button>
             <button type="button" class="hud-btn" id="h-center" title="Recenter map">◎</button>
             <button type="button" class="hud-btn" id="h-feed" title="Feed & Quick Signals">
               💬<span class="hud-count" id="h-unread" style="display:none">0</span>
@@ -139,6 +149,8 @@ export class GameScreenController {
     const q = (id) => this.root.querySelector(id);
     this.els = {
       gsRoot: q("#gs-root"),
+      smokeVeil: q("#h-smoke-veil"),
+      smokeSec: q("#h-smoke-sec"),
       mapToggle: q("#gs-map-toggle"),
       gpsPill: q("#gs-gps-pill"),
       finalGlow: q("#h-final-glow"),
@@ -179,6 +191,7 @@ export class GameScreenController {
     this.mapView = new GameMapView(q("#gs-map"), {
       preferTactical: profile.prefs.mapMode === "tactical",
       getGpsAccuracy: () => (this.app.client.gpsState === "locked" ? this.app.client.gpsAccuracy : null),
+      getCompassHeading: () => this.app.client.compassHeading,
       onTapMove: (loc) => {
         if (this.app.client.manualMove) {
           this.app.client.pushLocation(loc);
@@ -233,6 +246,7 @@ export class GameScreenController {
     });
     q("#h-dpad-c")?.addEventListener("click", () => this.mapView?.recenter());
     q("#h-center")?.addEventListener("click", () => { playTap(); this.mapView?.recenter(); });
+    q("#h-taunt")?.addEventListener("click", () => { playTap(); this._openTauntSheet(); });
 
     this.els.sonar?.addEventListener("click", async () => {
       try { await this.app.client.triggerSonar(); } catch (e) { this.app.toast(e.message, "warn"); }
@@ -327,6 +341,12 @@ export class GameScreenController {
       this.lastSonarAt = snap.sonarPulse.at;
       playSonar();
     }
+    if (snap.taunt && snap.taunt.id !== this.lastTauntId) {
+      this.lastTauntId = snap.taunt.id;
+      playTaunt(snap.taunt.kind);
+      const tMeta = AUDIO_TAUNTS.find((x) => x.id === snap.taunt.kind) || AUDIO_TAUNTS[0];
+      this.app.toast(`${tMeta.icon} ${snap.taunt.byName} ${tMeta.line}`);
+    }
 
     for (const c of snap.catches || []) {
       if (!this.seenCatches.has(c.id)) {
@@ -360,18 +380,49 @@ export class GameScreenController {
     this.app.client.pushLocation(offsetMeters(me.loc, dxM, dyM));
   }
 
-  _handlePickupTap(pickupId) {
+  async _handlePickupTap(pickupId) {
     const snap = this.lastSnap;
     const me = snap?.me;
-    if (!me || me.role !== "seeker") return;
+    if (!me || me.ghost) return;
     const pk = snap.powers?.pickups?.find((x) => x.id === pickupId);
     if (!pk) return;
+    const meta = POWER_CRATES[pk.kind] || POWER_CRATES.missile;
     const dist = me.loc ? Math.round(distanceMeters(me.loc, pk.loc)) : 0;
-    const closeEnough = this.app.client.mode === "solo" ? dist <= 55 : dist <= 40;
-    if (!closeEnough) return this.app.toast(`Get closer to the 🚀 Missile (${dist}m away)!`, "warn");
-    playTap();
-    this.app.client.collectPickup(pickupId);
-    this.app.toast("🚀 Tactical Missile collected!");
+    const closeEnough = this.app.client.mode === "solo" ? dist <= 55 : dist <= 45;
+    if (!closeEnough) return this.app.toast(`Walk closer to grab ${meta.icon} ${meta.name} (${dist}m away)!`, "warn");
+    try {
+      await this.app.client.collectPickup(pickupId);
+      playCratePickup(pk.kind);
+      this.app.toast(`${meta.icon} ${meta.name} activated!`);
+    } catch (e) {
+      this.app.toast(e.message, "warn");
+    }
+  }
+
+  _openTauntSheet() {
+    const modalRoot = document.getElementById("modal-root");
+    modalRoot.innerHTML = `
+      <div class="sheet-modal-backdrop center-modal" id="tnt-back">
+        <div class="sheet-modal" role="dialog" style="text-align:center">
+          <div class="sheet-head"><h2>AUDIO TAUNTS</h2><button type="button" class="sheet-close" id="tnt-close">✕</button></div>
+          <p class="small muted">Plays live on every friend's phone in your round!</p>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
+            ${AUDIO_TAUNTS.map(
+              (t) => `<button type="button" class="mode-card" data-taunt="${t.id}" style="min-height:76px;align-items:center;text-align:center"><b style="font-size:1.35rem">${t.icon} ${t.label}</b><small>Tap to blast!</small></button>`
+            ).join("")}
+          </div>
+        </div>
+      </div>
+    `;
+    const close = () => (modalRoot.innerHTML = "");
+    modalRoot.querySelector("#tnt-close")?.addEventListener("click", close);
+    modalRoot.querySelector("#tnt-back")?.addEventListener("click", (e) => { if (e.target.id === "tnt-back") close(); });
+    modalRoot.querySelectorAll("[data-taunt]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        close();
+        try { await this.app.client.sendTaunt(btn.dataset.taunt); } catch (e) { this.app.toast(e.message, "warn"); }
+      })
+    );
   }
 
   _updateHud(snap) {
@@ -391,6 +442,13 @@ export class GameScreenController {
     e.gsRoot.classList.toggle("is-blinking", blinkActive);
     e.gsRoot.classList.toggle("is-danger", !!outsideZone);
     e.finalGlow.style.display = snap.finalAt ? "" : "none";
+
+    // Smoke Bomb Cloud veil jams Seeker radar for 8s!
+    const smokeLeft = isSeeker && !me.ghost && snap.smokeEndsAt && now < snap.smokeEndsAt ? Math.ceil((snap.smokeEndsAt - now) / 1000) : 0;
+    if (e.smokeVeil) {
+      e.smokeVeil.style.display = smokeLeft > 0 ? "grid" : "none";
+      if (smokeLeft > 0 && e.smokeSec) e.smokeSec.textContent = `Runners popped Smoke Bomb — radar jammed (${smokeLeft}s)!`;
+    }
 
     e.role.classList.toggle("is-seeker", isSeeker);
     e.roleTxt.textContent = me.ghost ? "OUT" : isSeeker ? "SEEKER" : cloakedLeft ? `👻 ${cloakedLeft}s` : "RUNNER";
@@ -595,6 +653,7 @@ export class GameScreenController {
 
     const stopCam = () => { if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; } };
 
+    const isLiveMulti = this.app.client.mode !== "solo";
     const renderLive = () => {
       modalRoot.innerHTML = `
         <div class="camera-overlay">
@@ -602,7 +661,7 @@ export class GameScreenController {
             <video id="cam-video" autoplay playsinline muted></video>
             <div class="cam-finder">
               <i class="cam-cn tl"></i><i class="cam-cn tr"></i><i class="cam-cn bl"></i><i class="cam-cn br"></i>
-              <span class="cam-case-tag">CASE ${caseNo}</span>
+              <span class="cam-case-tag">CASE ${caseNo} · GPS VERIFIED</span>
             </div>
           </div>
           <div class="cam-bar">
@@ -614,19 +673,30 @@ export class GameScreenController {
       `;
 
       const video = modalRoot.querySelector("#cam-video");
+      const synthBtn = modalRoot.querySelector("#cam-synth");
       if (navigator.mediaDevices?.getUserMedia) {
         navigator.mediaDevices
           .getUserMedia({ video: { facingMode: "environment" }, audio: false })
-          .then((s) => { stream = s; if (video) video.srcObject = s; })
+          .then((s) => {
+            stream = s;
+            if (video) video.srcObject = s;
+            // Cheat-proof live multiplayer: hide Quick Snap once real camera stream is active
+            if (isLiveMulti && synthBtn) {
+              synthBtn.style.visibility = "hidden";
+              synthBtn.style.pointerEvents = "none";
+            }
+          })
           .catch(() => {
             const st = modalRoot.querySelector("#cam-stage");
-            if (st) st.innerHTML = `<div style="text-align:center;padding:24px;display:grid;gap:12px;justify-items:center">${renderOddballSvg(nearbyRunners[0]?.avatar, { size: 120, mood: "busted" })}<p class="small muted">Tap Shutter or Quick Snap to capture a lineup mugshot!</p></div>`;
+            if (st) st.innerHTML = `<div style="text-align:center;padding:24px;display:grid;gap:12px;justify-items:center">${renderOddballSvg(nearbyRunners[0]?.avatar, { size: 120, mood: "busted" })}<p class="small muted">Camera unavailable — tap Shutter or Quick Snap to capture a lineup mugshot!</p></div>`;
           });
       }
 
       modalRoot.querySelector("#cam-cancel")?.addEventListener("click", () => { stopCam(); modalRoot.innerHTML = ""; });
       const captureAndPick = (forceSynth = false) => {
         playShutter();
+        const target = nearbyRunners.find((x) => x.id === selectedId) || nearbyRunners[0];
+        const distM = snap.me?.loc && target?.loc ? Math.round(distanceMeters(snap.me.loc, target.loc)) : null;
         if (!forceSynth && video && video.videoWidth > 0) {
           const cv = document.createElement("canvas");
           cv.width = 480; cv.height = 600;
@@ -635,10 +705,27 @@ export class GameScreenController {
           const w = video.videoWidth * scale;
           const h = video.videoHeight * scale;
           ctx.drawImage(video, (480 - w) / 2, (600 - h) / 2, w, h);
-          snappedPhoto = cv.toDataURL("image/jpeg", 0.82);
+
+          // Stamp Cheat-Proof Forensic Mugshot Watermark Bar onto photo
+          const barH = 54;
+          const barY = 600 - barH;
+          ctx.fillStyle = "rgba(8, 12, 16, 0.84)";
+          ctx.fillRect(0, barY, 480, barH);
+          ctx.fillStyle = "#b7ef2e";
+          ctx.fillRect(0, barY, 480, 3);
+
+          const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+          const distTag = distM != null ? `📍 ${distM}m GPS VERIFIED` : "📍 GPS VERIFIED";
+          ctx.fillStyle = "#f2f5f7";
+          ctx.font = "900 16px system-ui, sans-serif";
+          ctx.fillText(`HIDE & SEEK BY VANSHI · ${caseNo}`, 14, barY + 23);
+          ctx.fillStyle = "#b7ef2e";
+          ctx.font = "800 13px system-ui, sans-serif";
+          ctx.fillText(`${distTag}  ·  ${timeStr}`, 14, barY + 43);
+
+          snappedPhoto = cv.toDataURL("image/jpeg", 0.84);
         } else {
-          const r = nearbyRunners.find((x) => x.id === selectedId) || nearbyRunners[0];
-          snappedPhoto = renderSyntheticMugshot(r || { name: "Runner" }, caseNo);
+          snappedPhoto = renderSyntheticMugshot(target || { name: "Runner" }, caseNo);
         }
         stopCam();
         renderConfirm();
@@ -694,6 +781,9 @@ export class GameScreenController {
     const leftMs = Math.max(0, myPending.expiresAt - Date.now());
     const pct = Math.min(100, (leftMs / 10000) * 100);
     const canDispute = (snap.me?.disputesLeft || 0) > 0;
+    const distPill = myPending.catchDistM != null
+      ? `<div class="small" style="color:var(--lime);font-weight:900;text-align:center;margin:-4px 0 4px">📍 GPS Verified: ${myPending.catchDistM}m away · ${escapeHtml(myPending.caseNo || "")}</div>`
+      : "";
 
     if (!existing) {
       const wrap = document.createElement("div");
@@ -702,6 +792,7 @@ export class GameScreenController {
       wrap.innerHTML = `
         <div class="claim-card">
           <h2 style="color:var(--coral)">CAUGHT BY ${escapeHtml(myPending.seekerName)}?</h2>
+          ${distPill}
           ${myPending.photo ? `<img class="claim-photo" src="${myPending.photo}" alt="Claim photo"/>` : ""}
           <div class="claim-bar"><i id="clm-bar-fill" style="width:${pct}%"></i><b id="clm-bar-txt">Auto-accepting in ${Math.ceil(leftMs / 1000)}s</b></div>
           <div class="row" style="gap:10px">
@@ -729,7 +820,10 @@ export class GameScreenController {
         <div class="sheet-modal-backdrop" id="fd-back">
           <div class="sheet-modal" role="dialog">
             <div class="sheet-grip"></div>
-            <div class="sheet-head"><h2>FEED &amp; QUICK SIGNALS</h2><button type="button" class="sheet-close" id="fd-close">✕</button></div>
+            <div class="sheet-head"><h2>FEED, SIGNALS &amp; TAUNTS</h2><button type="button" class="sheet-close" id="fd-close">✕</button></div>
+            <div class="row wrap" style="gap:6px;margin-bottom:6px">
+              ${AUDIO_TAUNTS.map((t) => `<button type="button" class="chip" data-ftaunt="${t.id}" style="min-height:34px;font-size:.78rem;padding:4px 10px;border-color:${t.color};color:${t.color}">${t.icon} ${t.label}</button>`).join("")}
+            </div>
             <div class="row wrap" style="gap:6px;margin-bottom:8px">
               ${QUICK_SIGNALS.map((sig) => `<button type="button" class="chip" data-qsig="${escapeAttr(sig)}" style="min-height:34px;font-size:.78rem;padding:4px 10px">${escapeHtml(sig)}</button>`).join("")}
             </div>
@@ -759,6 +853,14 @@ export class GameScreenController {
       const close = () => { this.activeSheet = null; modalRoot.innerHTML = ""; };
       modalRoot.querySelector("#fd-close")?.addEventListener("click", close);
       modalRoot.querySelector("#fd-back")?.addEventListener("click", (e) => { if (e.target.id === "fd-back") close(); });
+
+      modalRoot.querySelectorAll("[data-ftaunt]").forEach((btn) =>
+        btn.addEventListener("click", async () => {
+          playTaunt(btn.dataset.ftaunt);
+          await this.app.client.sendTaunt(btn.dataset.ftaunt);
+          render(this.lastSnap);
+        })
+      );
 
       modalRoot.querySelectorAll("[data-qsig]").forEach((btn) =>
         btn.addEventListener("click", async () => {

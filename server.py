@@ -43,6 +43,7 @@ FEELS = {
 
 DEFAULT_SETTINGS = {
     "feel": "standard",
+    "variant": "infected",
     "blink_mode": "fixed",
     "blink_interval_s": 15,
     "blink_min_s": 20,
@@ -214,9 +215,11 @@ def compute_circle(room: dict[str, Any], t_ms: int) -> dict[str, Any]:
 
 def compute_blink(room: dict[str, Any], t_ms: int) -> dict[str, Any]:
     s = room["settings"]
+    delay_ms = int(room.get("blinkDelayMs") or 0)
     hunt_start = room["startedAt"] + s["headstart_s"] * 1000
+    eff_t = max(hunt_start, t_ms - delay_ms) if t_ms >= hunt_start else t_ms
     if t_ms < hunt_start:
-        first_at = hunt_start + s["blink_interval_s"] * 1000
+        first_at = hunt_start + s["blink_interval_s"] * 1000 + delay_ms
         return {"active": False, "index": 0, "endsAt": None, "nextAt": first_at}
 
     prev = hunt_start
@@ -231,18 +234,18 @@ def compute_blink(room: dict[str, Any], t_ms: int) -> dict[str, Any]:
         else:
             interval_s = max(8, int(s.get("blink_interval_s", 15)))
         nxt = prev + interval_s * 1000
-        if nxt > t_ms or idx > 2000:
+        if nxt > eff_t or idx > 2000:
             break
         prev = nxt
 
     dur_ms = max(2, int(s.get("blink_duration_s", 5))) * 1000
-    ends_at = prev + dur_ms
+    ends_at = prev + dur_ms + delay_ms
     active = idx > 1 and t_ms < ends_at
     return {
         "active": active,
         "index": idx - 1,
         "endsAt": ends_at if idx > 1 else None,
-        "nextAt": nxt,
+        "nextAt": nxt + delay_ms,
     }
 
 
@@ -312,6 +315,7 @@ class GameHub:
                 "finalAt": None,
                 "seed": str(uuid.uuid4()),
                 "center": loc if (isinstance(loc, dict) and "lat" in loc and "lng" in loc) else dict(DEFAULT_CENTER),
+                "customZone": False,
                 "settings": settings,
                 "players": {},
                 "events": [],
@@ -320,14 +324,20 @@ class GameHub:
                 "catches": [],
                 "selfies": {},
                 "winnerIds": [],
+                "trails": {},
+                "lastTrailAt": 0,
                 "initialRunners": 0,
                 "lastBlinkIdx": 0,
+                "blinkDelayMs": 0,
+                "smokeEndsAt": None,
+                "taunt": None,
                 "powers": {
                     "nextId": 1,
                     "pickups": [],
                     "carried": {},
                     "nextSpawnAt": None,
                     "strikes": [],
+                    "decoys": [],
                 },
                 "sonarPulse": None,
             }
@@ -499,8 +509,29 @@ class GameHub:
                     s[key] = max(lo, min(hi, int(patch[key])))
             if "blink_mode" in patch and patch["blink_mode"] in ("fixed", "random"):
                 s["blink_mode"] = patch["blink_mode"]
+            if "variant" in patch and patch["variant"] in ("infected", "manhunt"):
+                s["variant"] = patch["variant"]
             if "powers_on" in patch:
                 s["powers_on"] = bool(patch["powers_on"])
+            self._broadcast(code)
+            return self.snapshot(code, host_id)
+
+    def set_zone(self, code: str, host_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            room = self.rooms.get(code)
+            if not room or room["hostId"] != host_id or room["status"] != "lobby":
+                raise ValueError("Only host can move the play zone in lobby")
+            lat, lng = float(payload["lat"]), float(payload["lng"])
+            room["center"] = {"lat": lat, "lng": lng}
+            room["customZone"] = True
+            if "radius_m" in payload and payload["radius_m"] is not None:
+                room["settings"]["radius_m"] = max(60, min(1500, int(payload["radius_m"])))
+            # Reposition AI bots around new zone center
+            for p in room["players"].values():
+                if p["bot"]:
+                    p["loc"] = offset_latlng(room["center"], random.uniform(-20, 20), random.uniform(-20, 20))
+                    p["lastSeen"] = dict(p["loc"])
+            self._add_event(room, "system", f"Host pinned the Play Zone ({room['settings']['radius_m']}m ring) on the street map!", actor_id=host_id)
             self._broadcast(code)
             return self.snapshot(code, host_id)
 
@@ -513,9 +544,9 @@ class GameHub:
             if len(players) < 2:
                 raise ValueError("Need at least 2 players (add a bot or invite a friend!)")
 
-            # Use host location if available
+            # Use host location if host did not pin a custom Play Zone
             host_loc = room["players"][host_id].get("loc")
-            if host_loc:
+            if host_loc and not room.get("customZone"):
                 room["center"] = dict(host_loc)
 
             t = now_ms()
@@ -529,13 +560,18 @@ class GameHub:
             room["catches"] = []
             room["selfies"] = {}
             room["winnerIds"] = []
+            room["trails"] = {}
+            room["lastTrailAt"] = 0
             room["lastBlinkIdx"] = 0
+            room["blinkDelayMs"] = 0
+            room["smokeEndsAt"] = None
+            room["taunt"] = None
             room["sonarPulse"] = None
             room["powers"] = {
                 "nextId": 1,
                 "pickups": [],
                 "carried": {},
-                "nextSpawnAt": t + room["settings"]["headstart_s"] * 1000 + 25_000,
+                "nextSpawnAt": t + room["settings"]["headstart_s"] * 1000 + 18_000,
                 "strikes": [],
                 "decoys": [],
             }
@@ -573,13 +609,15 @@ class GameHub:
                 if not p["loc"]:
                     p["loc"] = offset_latlng(room["center"], random.uniform(-15, 15), random.uniform(-15, 15))
                 p["lastSeen"] = dict(p["loc"])
+                room["trails"][p["id"]] = [{"lat": p["loc"]["lat"], "lng": p["loc"]["lng"], "t": t, "role": p["role"]}]
 
             room["initialRunners"] = sum(1 for p in players if p["role"] == "runner")
             seeker_names = ", ".join(p["name"] for p in seekers)
+            mode_tag = "Classic Manhunt" if room["settings"].get("variant") == "manhunt" else "Infected"
             self._add_event(
                 room,
                 "start",
-                f"Round started! Seekers: {seeker_names}. Runners have {room['settings']['headstart_s']}s head start!",
+                f"{mode_tag} started! Seekers: {seeker_names}. Runners have {room['settings']['headstart_s']}s head start!",
                 actor_id=seekers[0]["id"],
             )
             self._broadcast(code)
@@ -599,6 +637,10 @@ class GameHub:
             room["catches"] = []
             room["selfies"] = {}
             room["winnerIds"] = []
+            room["trails"] = {}
+            room["blinkDelayMs"] = 0
+            room["smokeEndsAt"] = None
+            room["taunt"] = None
             for p in room["players"].values():
                 p["role"] = "runner"
                 p["health"] = 100.0
@@ -627,7 +669,7 @@ class GameHub:
             p["loc"] = {"lat": lat, "lng": lng}
             if "heading" in payload and payload["heading"] is not None:
                 p["heading"] = float(payload["heading"])
-            if room["status"] == "lobby" and uid == room["hostId"] and payload.get("recenter"):
+            if room["status"] == "lobby" and uid == room["hostId"] and payload.get("recenter") and not room.get("customZone"):
                 room["center"] = {"lat": lat, "lng": lng}
             self._broadcast(code)
             return {"ok": True}
@@ -698,24 +740,74 @@ class GameHub:
             self._broadcast(code)
             return self.snapshot(code, uid)
 
+    def send_taunt(self, code: str, uid: str, kind: str) -> dict[str, Any]:
+        with self.lock:
+            room = self.rooms.get(code)
+            if not room or uid not in room["players"]:
+                raise KeyError("Not in room")
+            p = room["players"][uid]
+            valid = {
+                "airhorn": "📣 blasted an AIRHORN!",
+                "siren": "🚨 sounded the POLICE SIREN!",
+                "crickets": "🦗 played AWKWARD CRICKETS…",
+                "dhappa": "👻 yelled DHAPPA!!",
+            }
+            if kind not in valid:
+                kind = "airhorn"
+            t = now_ms()
+            room["taunt"] = {
+                "id": f"tnt-{uuid.uuid4().hex[:8]}",
+                "kind": kind,
+                "by": uid,
+                "byName": p["name"],
+                "at": t,
+                "endsAt": t + 4500,
+            }
+            self._add_event(room, "taunt", f"{p['name']} {valid[kind]}", actor_id=uid)
+            self._broadcast(code)
+            return {"ok": True}
+
     def collect_pickup(self, code: str, uid: str, pickup_id: int) -> dict[str, Any]:
         with self.lock:
             room = self.rooms.get(code)
             if not room or room["status"] != "running" or uid not in room["players"]:
                 raise ValueError("Invalid room")
             p = room["players"][uid]
-            if p["role"] != "seeker" or p["ghost"]:
-                raise ValueError("Only active seekers can collect missiles")
+            if p["ghost"]:
+                raise ValueError("Eliminated players cannot collect crates")
             pw = room["powers"]
             found = None
             for idx, pk in enumerate(pw["pickups"]):
                 if pk["id"] == pickup_id:
-                    found = pw["pickups"].pop(idx)
+                    found = pk
                     break
             if not found:
-                raise ValueError("Pickup already claimed")
-            pw["carried"][uid] = pw["carried"].get(uid, 0) + 1
-            self._add_event(room, "power", f"{p['name']} picked up a Tactical Missile!", actor_id=uid)
+                raise ValueError("Crate already claimed")
+            kind = found.get("kind", "missile")
+            seeker_crate = kind in ("missile", "sonar")
+            if seeker_crate and p["role"] != "seeker":
+                raise ValueError("Seeker crate only!")
+            if not seeker_crate and p["role"] != "runner":
+                raise ValueError("Runner crate only!")
+            pw["pickups"] = [x for x in pw["pickups"] if x["id"] != pickup_id]
+            t = now_ms()
+            if kind == "missile":
+                pw["carried"][uid] = pw["carried"].get(uid, 0) + 1
+                self._add_event(room, "power", f"🚀 {p['name']} picked up a Tactical Missile!", actor_id=uid)
+            elif kind == "sonar":
+                p["sonar"] = p.get("sonar", 0) + 1
+                room["sonarPulse"] = {"by": uid, "byName": p["name"], "at": t, "endsAt": t + 6000}
+                for other in room["players"].values():
+                    if other["role"] == "runner" and not other["ghost"] and other["loc"]:
+                        if not (other.get("cloakEndsAt") and t < other["cloakEndsAt"]):
+                            other["lastSeen"] = dict(other["loc"])
+                self._add_event(room, "sonar", f"📡 {p['name']} grabbed SUPER SONAR (+1 charge & instant ping)!", actor_id=uid)
+            elif kind == "smoke":
+                room["smokeEndsAt"] = t + 8500
+                self._add_event(room, "power", f"💨 {p['name']} popped a SMOKE BOMB! Seeker radars jammed for 8s!", actor_id=uid)
+            elif kind == "jammer":
+                room["blinkDelayMs"] = int(room.get("blinkDelayMs") or 0) + 12_000
+                self._add_event(room, "power", f"⚡ {p['name']} triggered BLINK JAMMER (+12s before next blink)!", actor_id=uid)
             self._broadcast(code)
             return self.snapshot(code, uid)
 
@@ -770,11 +862,21 @@ class GameHub:
             runner = room["players"].get(runner_id)
             if not seeker or not runner:
                 raise ValueError("Player not found")
-            if seeker["role"] != "seeker" or runner["role"] != "runner":
+            if seeker["role"] != "seeker" or runner["role"] != "runner" or runner["ghost"]:
                 raise ValueError("Invalid catch roles")
             t = now_ms()
             if seeker["activeAt"] and t < seeker["activeAt"]:
                 raise ValueError("Seeker is waiting / stunned")
+
+            # Cheat-proof server-side GPS proximity verification (with +15m real-world GPS jitter grace)
+            catch_dist_m = None
+            if seeker.get("loc") and runner.get("loc"):
+                dist = distance_m(seeker["loc"], runner["loc"])
+                catch_dist_m = round(dist)
+                max_allowed = float(room["settings"].get("catch_max_m", 35)) + 15.0
+                if not runner["bot"] and dist > max_allowed:
+                    raise ValueError(f"Too far to verify catch ({catch_dist_m}m away — get within {int(room['settings'].get('catch_max_m', 35))}m)!")
+
             photo = str(payload.get("photo") or "")
             claim = {
                 "id": f"clm-{uuid.uuid4().hex[:8]}",
@@ -783,6 +885,7 @@ class GameHub:
                 "runnerId": runner_id,
                 "runnerName": runner["name"],
                 "photo": photo,
+                "catchDistM": catch_dist_m,
                 "status": "pending",
                 "createdAt": t,
                 "expiresAt": t + CLAIM_TIMEOUT_MS,
@@ -791,14 +894,14 @@ class GameHub:
                 "frame": runner.get("frame", "standard"),
             }
             room["claims"].append(claim)
+            dist_txt = f" at {catch_dist_m}m" if catch_dist_m is not None else ""
             self._add_event(
                 room,
                 "claim",
-                f"{seeker['name']} snapped a mugshot of {runner['name']}! Awaiting confirmation…",
+                f"{seeker['name']} snapped a mugshot of {runner['name']}{dist_txt}! Awaiting confirmation…",
                 actor_id=uid,
                 target_id=runner_id,
             )
-            # Bots auto-confirm after a short moment (handled in tick or immediately)
             if runner["bot"]:
                 self._confirm_claim(room, claim)
             self._broadcast(code)
@@ -841,12 +944,18 @@ class GameHub:
         claim["confirmedAt"] = t
         seeker = room["players"].get(claim["seekerId"])
         runner = room["players"].get(claim["runnerId"])
+        variant = room["settings"].get("variant", "infected")
         if runner:
-            runner["role"] = "seeker"
             runner["health"] = 0.0
             runner["caught"] = True
-            runner["becameSeekerAt"] = t
-            runner["activeAt"] = t + int(room["settings"].get("stun_s", 12)) * 1000
+            if variant == "manhunt":
+                # Classic Manhunt: caught runners spectate as Ghosts; original Seeker(s) hunt solo!
+                runner["ghost"] = True
+            else:
+                # Infected: caught runners join the Seeker team after stun!
+                runner["role"] = "seeker"
+                runner["becameSeekerAt"] = t
+                runner["activeAt"] = t + int(room["settings"].get("stun_s", 12)) * 1000
         if seeker:
             seeker["sonar"] = seeker.get("sonar", 0) + 1
             seeker["catches"] = seeker.get("catches", 0) + 1
@@ -862,6 +971,8 @@ class GameHub:
             "frame": claim["frame"],
             "bustMove": claim["bustMove"],
             "photo": claim["photo"],
+            "catchDistM": claim.get("catchDistM"),
+            "loc": dict(runner["loc"]) if (runner and runner.get("loc")) else None,
             "at": t,
             "optedOut": False,
         }
@@ -1082,24 +1193,54 @@ class GameHub:
                                     p["outSince"] = None
                                     changed = True
 
-                    # 5. Spawn missile pickup if powers enabled
+                    # 4b. Record lightweight GPS trail breadcrumbs every 3s for Post-Round Street Replay
+                    if t - int(room.get("lastTrailAt") or 0) >= 3000:
+                        room["lastTrailAt"] = t
+                        trails = room.setdefault("trails", {})
+                        for p in room["players"].values():
+                            if not p["ghost"] and p.get("loc"):
+                                pts = trails.setdefault(p["id"], [])
+                                pts.append({"lat": round(p["loc"]["lat"], 6), "lng": round(p["loc"]["lng"], 6), "t": t, "role": p["role"]})
+                                if len(pts) > 120:
+                                    trails[p["id"]] = pts[-120:]
+
+                    # 5. Spawn Street Power-Up Crates for BOTH teams (Missile, Super Sonar, Smoke Bomb, Blink Jammer)
                     round_end = hunt_at + room["settings"]["round_min"] * 60_000
                     if (
                         room["settings"].get("powers_on", True)
                         and t >= hunt_at
-                        and t < round_end - 30_000
+                        and t < round_end - 25_000
                         and pw["nextSpawnAt"]
                         and t >= pw["nextSpawnAt"]
                     ):
-                        total_missiles = len(pw["pickups"]) + sum(pw["carried"].values())
-                        if total_missiles < MAX_MISSILES_IN_PLAY and len(pw["pickups"]) < 2:
+                        if len(pw["pickups"]) < 4:
                             ang = random.uniform(0, 2 * math.pi)
-                            dist = random.uniform(0.15, 0.72) * circle["radius"]
+                            dist = random.uniform(0.15, 0.76) * circle["radius"]
                             loc = offset_latlng(circle["center"], math.cos(ang) * dist, math.sin(ang) * dist)
-                            pw["pickups"].append({"id": pw["nextId"], "kind": "missile", "loc": loc, "spawnedAt": t})
+                            kind = random.choice(["missile", "sonar", "smoke", "jammer"])
+                            pw["pickups"].append({"id": pw["nextId"], "kind": kind, "loc": loc, "spawnedAt": t})
                             pw["nextId"] += 1
                             changed = True
-                        pw["nextSpawnAt"] = t + MISSILE_SPAWN_MS
+                        pw["nextSpawnAt"] = t + 32_000
+
+                    # 5b. Auto-collect street crate if an eligible player physically walks within 18m!
+                    if pw["pickups"] and t >= hunt_at:
+                        for pk in list(pw["pickups"]):
+                            seeker_only = pk.get("kind", "missile") in ("missile", "sonar")
+                            for p in room["players"].values():
+                                if p["ghost"] or not p.get("loc"):
+                                    continue
+                                if seeker_only and p["role"] != "seeker":
+                                    continue
+                                if not seeker_only and p["role"] != "runner":
+                                    continue
+                                if distance_m(p["loc"], pk["loc"]) <= 18.0:
+                                    try:
+                                        self.collect_pickup(code, p["id"], pk["id"])
+                                        changed = True
+                                    except Exception:
+                                        pass
+                                    break
 
                     self._check_end(room)
                     if changed or room["status"] == "ended":
@@ -1153,7 +1294,7 @@ class GameHub:
                 if room["status"] == "lobby":
                     visible_loc = p["loc"]
                 elif running:
-                    if is_me or p["role"] == "seeker":
+                    if is_me or p["role"] == "seeker" or (me and me["ghost"]):
                         visible_loc = p["loc"]
                     elif me and me["role"] == "runner" and not me["ghost"]:
                         visible_loc = p["loc"]
@@ -1196,6 +1337,14 @@ class GameHub:
 
             pending_claims = [c for c in room["claims"] if c["status"] == "pending"]
             pw = room["powers"]
+            if me and not me["ghost"]:
+                if me["role"] == "seeker":
+                    vis_pickups = [pk for pk in pw["pickups"] if pk.get("kind", "missile") in ("missile", "sonar")]
+                else:
+                    vis_pickups = [pk for pk in pw["pickups"] if pk.get("kind", "missile") in ("smoke", "jammer")]
+            else:
+                vis_pickups = pw["pickups"]
+
             return {
                 "serverTime": t,
                 "id": room["id"],
@@ -1204,6 +1353,7 @@ class GameHub:
                 "status": room["status"],
                 "settings": room["settings"],
                 "center": room["center"],
+                "customZone": bool(room.get("customZone", False)),
                 "startedAt": room["startedAt"],
                 "huntAt": hunt_at,
                 "endsAt": ends_at,
@@ -1221,10 +1371,13 @@ class GameHub:
                 "catches": room["catches"],
                 "selfies": room["selfies"],
                 "winnerIds": room["winnerIds"],
+                "trails": room.get("trails", {}) if room["status"] == "ended" else None,
                 "sonarPulse": room["sonarPulse"] if (room["sonarPulse"] and t < room["sonarPulse"]["endsAt"]) else None,
+                "smokeEndsAt": room.get("smokeEndsAt") if (room.get("smokeEndsAt") and t < room["smokeEndsAt"]) else None,
+                "taunt": room.get("taunt") if (room.get("taunt") and t < room["taunt"]["endsAt"]) else None,
                 "powers": {
                     "on": bool(room["settings"].get("powers_on", True)),
-                    "pickups": pw["pickups"] if (me and me["role"] == "seeker" and not me["ghost"]) else [],
+                    "pickups": vis_pickups,
                     "carried": pw["carried"].get(viewer_id, 0),
                     "strikes": [st for st in pw["strikes"] if t < st["endsAt"]],
                     "decoys": [d for d in pw.get("decoys", []) if t < d["endsAt"]],
@@ -1304,7 +1457,7 @@ class VanshiHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/health":
-            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "version": "2.2", "rooms": len(HUB.rooms)})
+            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "version": "3.0", "rooms": len(HUB.rooms)})
             return
 
         if path.startswith("/api/rooms/"):
@@ -1430,6 +1583,8 @@ class VanshiHandler(BaseHTTPRequestHandler):
                     self._send_json(res or {"left": True})
                 elif action == "settings":
                     self._send_json(HUB.update_settings(code, uid, body.get("settings") or {}))
+                elif action == "zone":
+                    self._send_json(HUB.set_zone(code, uid, body))
                 elif action == "start":
                     self._send_json(HUB.start_round(code, uid, body))
                 elif action == "rematch":
@@ -1442,6 +1597,8 @@ class VanshiHandler(BaseHTTPRequestHandler):
                     self._send_json(HUB.trigger_cloak(code, uid))
                 elif action == "decoy":
                     self._send_json(HUB.drop_decoy(code, uid))
+                elif action == "taunt":
+                    self._send_json(HUB.send_taunt(code, uid, str(body.get("kind", "airhorn"))))
                 elif action == "pickup":
                     self._send_json(HUB.collect_pickup(code, uid, int(body["pickupId"])))
                 elif action == "missile":

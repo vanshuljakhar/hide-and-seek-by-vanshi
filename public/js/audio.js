@@ -191,6 +191,54 @@ export function playUnlock() {
   tone(1174.7, 0.3, "triangle", 0.18, 0.2);
 }
 
+export function playCratePickup(kind = "missile") {
+  vibrate([25, 20, 45]);
+  if (kind === "smoke") {
+    noiseBurst(0.45, 700, 0.32, 0, "bandpass");
+    tone(280, 0.32, "sine", 0.12, 0, 140);
+  } else if (kind === "jammer") {
+    tone(920, 0.12, "square", 0.14, 0, 420);
+    tone(620, 0.18, "sawtooth", 0.14, 0.11, 1280);
+  } else {
+    tone(480, 0.1, "triangle", 0.16, 0, 760);
+    tone(760, 0.18, "triangle", 0.18, 0.09, 1080);
+  }
+}
+
+export function playTaunt(kind = "airhorn") {
+  vibrate([45, 35, 65]);
+  if (kind === "airhorn") {
+    // Classic loud stadium triple airhorn!
+    [0, 0.17, 0.34].forEach((d, idx) => {
+      const dur = idx === 2 ? 0.55 : 0.13;
+      tone(466, dur, "sawtooth", 0.2, d);
+      tone(587, dur, "sawtooth", 0.18, d);
+      tone(740, dur, "square", 0.12, d);
+    });
+    return;
+  }
+  if (kind === "siren") {
+    for (let i = 0; i < 2; i++) {
+      tone(620, 0.36, "sawtooth", 0.16, i * 0.72, 1180);
+      tone(1180, 0.36, "sawtooth", 0.16, i * 0.72 + 0.36, 620);
+    }
+    return;
+  }
+  if (kind === "crickets") {
+    for (let g = 0; g < 3; g++) {
+      for (let p = 0; p < 3; p++) {
+        tone(4150, 0.035, "sine", 0.12, g * 0.34 + p * 0.06, 4300);
+      }
+    }
+    return;
+  }
+  // DHAPPA! Dramatic jump-scare stab + playful chime
+  noiseBurst(0.14, 1500, 0.42, 0);
+  tone(160, 0.24, "sawtooth", 0.24, 0, 72);
+  tone(880, 0.16, "square", 0.18, 0.04, 1320);
+  tone(1320, 0.28, "triangle", 0.18, 0.18, 1760);
+}
+
 // Celebratory lightweight canvas confetti burst!
 export function burstConfetti(count = 46) {
   const cv = document.createElement("canvas");

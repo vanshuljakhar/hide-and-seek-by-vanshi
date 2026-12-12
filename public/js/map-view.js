@@ -1,5 +1,6 @@
 // Hide and Seek by Vanshi — Dual-Mode Live Map (Leaflet Dark Map + Tactical Radar SVG + Decoys & Cloaked Runners)
 
+import { POWER_CRATES } from "./data.js";
 import { renderOddballSvg } from "./oddball.js";
 
 function metersDelta(origin, loc) {
@@ -17,13 +18,27 @@ function deltaToLatLng(origin, dx, dy) {
   };
 }
 
+function compassConeHtml(deg, color) {
+  if (deg === null || deg === undefined || Number.isNaN(deg)) return "";
+  return `<svg width="96" height="96" viewBox="-48 -48 96 96" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(${Math.round(deg)}deg);pointer-events:none;z-index:-1">
+    <defs>
+      <radialGradient id="beam-g" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="${color}" stop-opacity="0.52"/>
+        <stop offset="100%" stop-color="${color}" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <path d="M0 0 L-24 -44 A48 48 0 0 1 24 -44 Z" fill="url(#beam-g)"/>
+  </svg>`;
+}
+
 export class GameMapView {
-  constructor(container, { preferTactical = false, onTapMove = null, onTapPickup = null, getGpsAccuracy = null } = {}) {
+  constructor(container, { preferTactical = false, onTapMove = null, onTapPickup = null, getGpsAccuracy = null, getCompassHeading = null } = {}) {
     this.container = container;
     this.preferTactical = preferTactical;
     this.onTapMove = onTapMove;
     this.onTapPickup = onTapPickup;
     this.getGpsAccuracy = getGpsAccuracy;
+    this.getCompassHeading = getCompassHeading;
     this.mode = !preferTactical && typeof window.L !== "undefined" ? "leaflet-streets" : "tactical";
     this.leafletMap = null;
     this.layers = {};
@@ -253,10 +268,12 @@ export class GameMapView {
       L.marker([dc.loc.lat, dc.loc.lng], { icon }).addTo(fxGroup);
     }
 
+    // Street Power-Up Crates (Missile, Super Sonar, Smoke Bomb, Blink Jammer)
     for (const pk of snap.powers?.pickups || []) {
+      const meta = POWER_CRATES[pk.kind] || POWER_CRATES.missile;
       const icon = L.divIcon({
         className: "",
-        html: `<div style="transform:translate(-50%,-50%);width:38px;height:38px;border-radius:50%;background:#1a1114;border:2.5px solid #ff5a4e;display:grid;place-items:center;box-shadow:0 0 14px rgba(255,90,78,.7);font-size:18px;cursor:pointer">🚀</div>`,
+        html: `<div style="transform:translate(-50%,-50%);width:40px;height:40px;border-radius:50%;background:#111722;border:2.5px solid ${meta.color};display:grid;place-items:center;box-shadow:0 0 16px ${meta.color};font-size:18px;cursor:pointer" title="${meta.name}">${meta.icon}</div>`,
       });
       const m = L.marker([pk.loc.lat, pk.loc.lng], { icon }).addTo(pickupGroup);
       m.on("click", (ev) => {
@@ -266,14 +283,17 @@ export class GameMapView {
     }
 
     const now = Date.now();
+    const myHeading = typeof this.getCompassHeading === "function" ? this.getCompassHeading() : null;
     for (const p of snap.players) {
       if (!p.loc || p.ghost) continue;
       const isMe = p.id === snap.me?.id;
       const cloaked = p.cloakEndsAt && now < p.cloakEndsAt;
       const mood = p.role === "seeker" ? "seeker" : "runner";
+      const cone = isMe ? compassConeHtml(myHeading, p.role === "seeker" ? "#ff5a4e" : "#c8f963") : "";
       const icon = L.divIcon({
         className: "",
         html: `<div class="mk-pin${p.role === "seeker" ? " is-seeker" : ""}${isMe ? " is-me" : ""}${p.stale ? " is-stale" : ""}">
+          ${cone}
           ${renderOddballSvg(p.avatar, { size: isMe ? 42 : 34, mood, cloaked })}
           <span class="mk-label">${cloaked ? "👻 " : ""}${escapeHtml(p.name)}${p.stale ? " ?" : ""}</span>
         </div>`,
@@ -360,11 +380,12 @@ export class GameMapView {
     let pickupMarkup = "";
     for (const pk of snap.powers?.pickups || []) {
       const pt = toPt(pk.loc);
+      const meta = POWER_CRATES[pk.kind] || POWER_CRATES.missile;
       pickupMarkup += `
         <g data-pickup-id="${pk.id}" style="cursor:pointer" transform="translate(${pt.x.toFixed(1)},${pt.y.toFixed(1)})">
-          <circle r="24" fill="rgba(255,90,78,0.18)" stroke="#ff5a4e" stroke-width="2"/>
-          <circle r="15" fill="#181014" stroke="#ff5a4e" stroke-width="2.5"/>
-          <text text-anchor="middle" dy="6" font-size="16">🚀</text>
+          <circle r="24" fill="${meta.color}" opacity="0.2"/>
+          <circle r="16" fill="#111722" stroke="${meta.color}" stroke-width="2.5"/>
+          <text text-anchor="middle" dy="6" font-size="16">${meta.icon}</text>
         </g>
       `;
     }
@@ -376,6 +397,7 @@ export class GameMapView {
     }
 
     const now = Date.now();
+    const myHeading = typeof this.getCompassHeading === "function" ? this.getCompassHeading() : null;
     let playersMarkup = "";
     for (const p of snap.players) {
       if (!p.loc || p.ghost) continue;
@@ -385,8 +407,13 @@ export class GameMapView {
       const col = p.role === "seeker" ? "#ff5a4e" : "#c8f963";
       const op = cloaked ? 0.42 : p.stale ? 0.45 : 1;
       const r = isMe ? 13 : 10;
+      const coneSvg =
+        isMe && myHeading !== null && !Number.isNaN(myHeading)
+          ? `<g transform="rotate(${Math.round(myHeading)})"><path d="M0 0 L-22 -48 A52 52 0 0 1 22 -48 Z" fill="${col}" opacity="0.28"/></g>`
+          : "";
       playersMarkup += `
         <g opacity="${op}" transform="translate(${pt.x.toFixed(1)},${pt.y.toFixed(1)})">
+          ${coneSvg}
           ${cloaked ? `<circle r="22" fill="rgba(143,125,255,0.28)" stroke="#8f7dff" stroke-width="2" stroke-dasharray="4 4"/>` : ""}
           ${isMe ? `<circle r="21" fill="rgba(255,255,255,0.18)"/>` : ""}
           ${p.role === "seeker"

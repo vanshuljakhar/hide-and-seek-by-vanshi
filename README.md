@@ -4,31 +4,25 @@ A custom real-world outdoor multiplayer hide-and-seek web & Android app — buil
 
 **Live 24/7 Server:** `https://hide-and-seek-by-vanshi.onrender.com`
 
-## Features (v2.0 Funky Polish & Optimization)
+## Features (v3.0 Ultimate Outdoor Upgrade)
 
-- **Safehouse Home**: Nocturnal animated city skyline, flickering streetlamp, blinking bush eyes, bouncing Oddball mascot with interactive tips, Rank Road (`Standard → Silver → Gold`), Flame Streak tracker, pinned **My Mugshot Wall** Polaroids, **Hide & Seek** live room door, and **Solo vs Bots** instant offline mode.
-- **16 Funky Oddball Skins & Custom Studio**:
-  - 16 presets including 6 funky VIP skins (`Vanshi`, `Disco`, `Cyber`, `Lava`, `Boba`, `Alien`) alongside the 10 street classics.
-  - **Funky Studio**: Mix 8 body skin patterns (`Solid`, `Tiger Stripes`, `Polka Funk`, `Checker`, `Camo Bush`, `Holo Fade`, `Galaxy`, `Circuit`), 5 glowing **Neon Auras**, 18 toppers (Crown, Mohawk, Flames, Boba Straw, Antennae, Cat Ears, etc.), 7 eye styles, 8 eyewear masks, 14 body colors, and 10 accent colors.
-- **Tactical Real-Time Multiplayer & Solo vs Bots**:
-  - Private 6-letter code lobbies with scannable offline **QR Code**, `?join=CODE` deep links, WhatsApp/native Android share, and Night Skyline Crew stage.
-  - Game Feels (`Intense`, `Standard`, `Chill`) + full Custom rules sliders.
-  - Dual-Mode Live Map: real-world **Leaflet Dark GPS Map** + zero-dependency offline **Tactical Radar SVG Map** with tap-to-walk and **press-and-hold smooth D-pad** walking.
-  - **Runner Tactical Powers**:
-    - **👻 Ghost Cloak**: Become invisible to radar blinks & Sonar for 18 seconds.
-    - **🎭 Decoy Ping**: Drop a fake runner radar pin for 25 seconds to fool Seekers and AI bots.
-  - **Seeker Tactical Tools**:
-    - **🔥/🧊 Hot & Cold Proximity Radar**: Real-time distance signal (`IN CATCH RANGE`, `BURNING HOT`, `GETTING WARM`, `COLD SIGNAL`).
-    - **📡 Sonar Ping** & map **🚀 Missile Pickups** with sweeping Radar Strike targeting.
-    - In-game **Mugshot Camera** (`getUserMedia` + synthetic lineup snapshot fallback), **10s Accept/Dispute** verification, **40s Final Showdown**, 1-tap **Quick Signals**, crew chat, and 1-time Clue Photos.
-- **Shop, Daily Missions & Cosmetics (100% Free-to-Earn)**:
-  - **13 Animated Bust Moves** (including `Disco Spin`, `Cyber Glitch`, `Vortex Slam`) with procedural Web Audio SFX & live preview.
-  - **20 Interactive 3D Tiltable Canvas Mugshot Frames** (including free `Vanshi VIP`, `Disco Fever`, `Vaporwave`, `Street Graffiti`, `Cyber Grid`, `Cosmic Galaxy`) with 1-click PNG export.
-  - **Daily Missions** tab with live progress bars, 1-tap coin/diamond claims, and canvas confetti celebrations.
-- **60fps & Bandwidth Optimizations**:
-  - Persistent DOM node diffing for the live Game HUD (zero layout thrash or dropped touch events).
-  - Visibility-aware canvas animation pausing (`document.hidden`) to save mobile battery.
-  - In-memory static asset cache + automatic **gzip** compression & `Cache-Control` headers in `server.py`.
+- **Cheat-Proof Catch Verification & Forensic Mugshot Stamp**:
+  - Server-side GPS range enforcement (`catch_max_m` + 15m real-world GPS jitter grace) prevents fake remote catches.
+  - Real camera shutter required in live multiplayer (Quick Snap auto-hidden when camera stream locks), stamping a **forensic mugshot watermark bar** (`HIDE & SEEK BY VANSHI · CASE VNS-### · 📍 Xm GPS VERIFIED · HH:MM:SS`) onto every captured photo.
+  - Caught Runner receives a 10-second live verification overlay displaying the stamped mugshot + verified GPS distance (`Accept Bust` or `1x Dispute`).
+- **Draggable Play Zone Pin + Live Compass Flashlight Cone**:
+  - Host can tap **📍 PIN ZONE** in the Lobby to drag or tap anywhere on real streets (park, campus, mall, block) and dial the exact safe-zone radius.
+  - Live hardware compass (`deviceorientation` / `deviceorientationabsolute`) projects a glowing directional beam from your Oddball marker on **Carto Voyager Streets**, **Esri Real Satellite**, **Carto Dark**, and **Offline Radar**.
+- **Post-Round Street Route Replay + 9:16 Shareable Story Poster**:
+  - Records lightweight 3-second GPS trail breadcrumbs (exposed strictly after round ends for privacy) with an interactive **🎬 Route Replay** player (play/pause, 1x/2x/4x speed, timeline scrubber, shrinking safe ring, and catch burst markers).
+  - 1-tap **🖼️ Story Poster (9:16)** generates a vertical `720×1280` recap poster PNG with verdict stamp, highlight mugshot, and scoreboard ready for Instagram/WhatsApp Status.
+- **4 Street Power-Up Crates + Live Synthesized Audio Taunts**:
+  - Real-world street crates spawn for BOTH teams and auto-collect when walking within 18m: **🚀 Tactical Missile** & **📡 Super Sonar** (Seekers), **💨 Smoke Bomb** (8.5s radar veil) & **⚡ Blink Jammer** (+12s next blink delay) (Runners).
+  - Broadcast 4 live Web Audio soundboard taunts across all phones: **📣 Airhorn**, **🚨 Siren**, **🦗 Crickets**, and **👻 DHAPPA!**.
+- **Hide & Seek Twists**:
+  - Toggle in Lobby Rules between **🧟 Infected** (caught Runners join Seekers after a stun) and **🎯 Classic Manhunt** (original Seeker(s) hunt solo; caught Runners become live spectator ghosts).
+- **16 Funky Oddball Skins, Shop, Daily Missions & 60fps Engine**:
+  - 16 presets (including VIP `Vanshi`, `Disco`, `Cyber`, `Lava`, `Boba`, `Alien`), 8 patterns, 5 neon auras, 13 animated Bust Moves, 20 interactive 3D Canvas Mugshot Frames, Daily Missions, persistent-DOM 60fps HUD, and gzip/in-memory asset caching.
 
 ## Running Locally
 

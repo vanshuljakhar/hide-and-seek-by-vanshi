@@ -1,6 +1,6 @@
 // Hide and Seek by Vanshi — Host/Join Modals, QR Invite, Night Crew Lobby & Game Feel Rules
 
-import { GAME_FEELS } from "../data.js";
+import { GAME_FEELS, GAME_VARIANTS } from "../data.js";
 import { loadProfile, updateProfile } from "../storage.js";
 import { renderOddballSvg } from "../oddball.js";
 import { renderQrSvg } from "../qr.js";
@@ -275,35 +275,42 @@ export function renderLobbyScreen(root, app, snap) {
         </div>
       </section>
 
-      <!-- Live GPS Lock Status -->
+      <!-- Live GPS Lock & Play Zone Pin -->
       <section class="lb-feel" style="border-color:${app.client.gpsState === "locked" ? "var(--lime)" : app.client.gpsState === "denied" || app.client.gpsState === "error" ? "var(--coral)" : "var(--amber)"}">
         <div class="lb-feel-sum">
-          <span class="lb-feel-ico">${app.client.gpsState === "locked" ? "🛰️" : app.client.gpsState === "denied" || app.client.gpsState === "error" ? "📍" : "⏳"}</span>
+          <span class="lb-feel-ico">${snap.customZone ? "📌" : app.client.gpsState === "locked" ? "🛰️" : app.client.gpsState === "denied" || app.client.gpsState === "error" ? "📍" : "⏳"}</span>
           <div style="min-width:0">
             <span class="lb-feel-name">${
-              app.client.gpsState === "locked"
+              snap.customZone
+                ? `CUSTOM PLAY ZONE PINNED (${s.radius_m}m)`
+                : app.client.gpsState === "locked"
                 ? `LIVE GPS LOCKED (±${app.client.gpsAccuracy || 5}m)`
                 : app.client.gpsState === "denied"
                 ? "GPS PERMISSION NEEDED"
                 : "LOCKING LIVE GPS…"
             }</span>
             <span class="lb-feel-detail">${
-              app.client.gpsState === "locked"
-                ? "Safe zone is centered on your real location — walk outdoors to move!"
+              snap.customZone
+                ? "Zone pinned on street map — tap PIN ZONE to drag anywhere!"
+                : app.client.gpsState === "locked"
+                ? "Safe zone is centered on your real street — or pin any park!"
                 : app.client.gpsError || "Allow Location access so the game tracks you on real streets"
             }</span>
           </div>
         </div>
-        <button type="button" class="lb-feel-btn" id="lb-gps-retry">${app.client.gpsState === "locked" ? "RE-LOCK" : "ENABLE"}</button>
+        <div class="row" style="gap:6px">
+          ${isHost ? `<button type="button" class="lb-feel-btn" id="lb-pin-zone" style="border-color:var(--cyan);color:var(--cyan)">📍 PIN ZONE</button>` : ""}
+          <button type="button" class="lb-feel-btn" id="lb-gps-retry">${app.client.gpsState === "locked" ? "GPS" : "ENABLE"}</button>
+        </div>
       </section>
 
-      <!-- Game Feel & Rules Summary -->
+      <!-- Game Feel, Variant & Rules Summary -->
       <section class="lb-feel">
         <div class="lb-feel-sum">
-          <span class="lb-feel-ico">${feelInfo.icon}</span>
+          <span class="lb-feel-ico">${s.variant === "manhunt" ? "🎯" : "🧟"}</span>
           <div style="min-width:0">
-            <span class="lb-feel-name">${feelInfo.name}</span>
-            <span class="lb-feel-detail">${s.round_min}m round · ${s.radius_m}m ring · ${s.headstart_s}s head start · ${s.powers_on ? "Powers ON" : "Powers OFF"}</span>
+            <span class="lb-feel-name">${s.variant === "manhunt" ? "Classic Manhunt" : "Infected"} · ${feelInfo.name}</span>
+            <span class="lb-feel-detail">${s.round_min}m round · ${s.radius_m}m ring · ${s.headstart_s}s head start · ${s.powers_on ? "Street Crates ON" : "Powers OFF"}</span>
           </div>
         </div>
         ${isHost ? `<button type="button" class="lb-feel-btn" id="lb-edit-feel">RULES</button>` : ""}
@@ -389,6 +396,11 @@ export function renderLobbyScreen(root, app, snap) {
     })
   );
 
+  root.querySelector("#lb-pin-zone")?.addEventListener("click", () => {
+    playTap();
+    openZonePickerModal(app, snap);
+  });
+
   root.querySelector("#lb-gps-retry")?.addEventListener("click", () => {
     playTap();
     app.client.retryGps();
@@ -415,6 +427,117 @@ export function renderLobbyScreen(root, app, snap) {
     } catch (e) {
       app.toast(e.message, "danger");
     }
+  });
+}
+
+function openZonePickerModal(app, snap) {
+  const modalRoot = document.getElementById("modal-root");
+  let lat = snap.center?.lat || app.client.lastGps?.lat || 28.6139;
+  let lng = snap.center?.lng || app.client.lastGps?.lng || 77.209;
+  let radiusM = snap.settings?.radius_m || 220;
+
+  modalRoot.innerHTML = `
+    <div class="sheet-modal-backdrop" id="zp-back">
+      <div class="sheet-modal" role="dialog" aria-label="Pin Play Zone">
+        <div class="sheet-grip"></div>
+        <div class="sheet-head">
+          <h2>📍 DRAG PLAY ZONE</h2>
+          <button type="button" class="sheet-close" id="zp-close">✕</button>
+        </div>
+        <p class="small muted" style="margin-bottom:6px">Tap anywhere on the street map or drag the pin to place your Safe Zone!</p>
+        <div id="zp-map" style="width:100%;height:260px;border-radius:16px;overflow:hidden;border:2px solid var(--line);background:#121923"></div>
+        <div class="field" style="margin-top:8px">
+          <label>Zone Radius <b id="zp-rad-lbl">${radiusM} m</b></label>
+          <input type="range" id="zp-rad" min="80" max="1500" step="10" value="${radiusM}" />
+        </div>
+        <div class="sheet-footer">
+          <div class="row" style="gap:8px">
+            <button type="button" class="cta outline" id="zp-gps" style="flex:1;min-height:48px;font-size:1.05rem">🛰️ MY GPS</button>
+            <button type="button" class="cta" id="zp-save" style="flex:1.6;min-height:48px;font-size:1.2rem">SET PLAY ZONE</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  let lmap = null;
+  let marker = null;
+  let circle = null;
+
+  if (typeof window.L !== "undefined") {
+    const L = window.L;
+    lmap = L.map(modalRoot.querySelector("#zp-map"), {
+      zoomControl: false,
+      attributionControl: false,
+      center: [lat, lng],
+      zoom: 16,
+    });
+    L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+      maxZoom: 20,
+      subdomains: "abcd",
+    }).addTo(lmap);
+
+    circle = L.circle([lat, lng], {
+      radius: radiusM,
+      color: "#0a0e14",
+      weight: 3,
+      fillColor: "#c8f963",
+      fillOpacity: 0.2,
+    }).addTo(lmap);
+
+    marker = L.marker([lat, lng], { draggable: true }).addTo(lmap);
+    const moveTo = (nlat, nlng) => {
+      lat = nlat;
+      lng = nlng;
+      marker.setLatLng([lat, lng]);
+      circle.setLatLng([lat, lng]);
+    };
+    marker.on("drag", (ev) => {
+      const ll = ev.target.getLatLng();
+      lat = ll.lat;
+      lng = ll.lng;
+      circle.setLatLng(ll);
+    });
+    lmap.on("click", (ev) => moveTo(ev.latlng.lat, ev.latlng.lng));
+    setTimeout(() => lmap?.invalidateSize(), 120);
+  } else {
+    modalRoot.querySelector("#zp-map").innerHTML = `<div style="height:100%;display:grid;place-items:center;padding:16px;text-align:center" class="small muted">Connect to internet to see street map — slider still adjusts Safe Zone radius!</div>`;
+  }
+
+  const close = () => {
+    if (lmap) { lmap.remove(); lmap = null; }
+    modalRoot.innerHTML = "";
+  };
+  modalRoot.querySelector("#zp-close")?.addEventListener("click", close);
+  modalRoot.querySelector("#zp-back")?.addEventListener("click", (e) => { if (e.target.id === "zp-back") close(); });
+  modalRoot.querySelector("#zp-rad")?.addEventListener("input", (e) => {
+    radiusM = Number(e.target.value);
+    modalRoot.querySelector("#zp-rad-lbl").textContent = `${radiusM} m`;
+    if (circle) circle.setRadius(radiusM);
+  });
+  modalRoot.querySelector("#zp-gps")?.addEventListener("click", () => {
+    playTap();
+    if (app.client.lastGps) {
+      lat = app.client.lastGps.lat;
+      lng = app.client.lastGps.lng;
+      if (marker) marker.setLatLng([lat, lng]);
+      if (circle) circle.setLatLng([lat, lng]);
+      if (lmap) lmap.setView([lat, lng], 16, { animate: true });
+      app.toast("🛰️ Snapped pin to your live GPS!");
+    } else {
+      app.client.retryGps();
+      app.toast("⏳ Locking live GPS…");
+    }
+  });
+  modalRoot.querySelector("#zp-save")?.addEventListener("click", async () => {
+    playUnlock();
+    try {
+      await app.client.setZone(lat, lng, radiusM);
+      app.toast(`📌 Play Zone set (${radiusM}m ring)!`);
+    } catch (e) {
+      app.toast(e.message, "warn");
+    }
+    close();
   });
 }
 
@@ -445,7 +568,7 @@ function openQrModal(code, url) {
 }
 
 function openRulesModal(app, snap) {
-  const draft = { ...snap.settings };
+  const draft = { ...snap.settings, variant: snap.settings.variant || "infected" };
   const modalRoot = document.getElementById("modal-root");
 
   const draw = () => {
@@ -454,10 +577,23 @@ function openRulesModal(app, snap) {
         <div class="sheet-modal" role="dialog" aria-label="Game Feel and Rules">
           <div class="sheet-grip"></div>
           <div class="sheet-head">
-            <h2>GAME FEEL</h2>
+            <h2>GAME RULES</h2>
             <button type="button" class="sheet-close" id="rl-close">✕</button>
           </div>
           <div class="sheet-scroll">
+            <h3>Hide &amp; Seek Twist</h3>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              ${GAME_VARIANTS.map(
+                (v) => `
+                  <button type="button" class="mode-card${draft.variant === v.id ? " on" : ""}" data-variant="${v.id}">
+                    <b>${v.icon} ${v.name}</b>
+                    <small>${v.tag}</small>
+                  </button>
+                `
+              ).join("")}
+            </div>
+
+            <h3>Game Feel</h3>
             <div class="lb-modes">
               ${GAME_FEELS.map(
                 (f) => `
@@ -492,8 +628,8 @@ function openRulesModal(app, snap) {
             </div>
             <div class="pref-row">
               <div>
-                <b>Map Powers (Missiles)</b>
-                <div class="small muted">Spawn rocket pickups Seekers can fire from Radar</div>
+                <b>Street Power-Up Crates</b>
+                <div class="small muted">Spawn 🚀 Missiles, 📡 Super Sonar, 💨 Smoke Bombs &amp; ⚡ Blink Jammers</div>
               </div>
               <button type="button" class="chip${draft.powers_on ? " on" : ""}" id="rl-pw">${draft.powers_on ? "ON" : "OFF"}</button>
             </div>
@@ -510,6 +646,14 @@ function openRulesModal(app, snap) {
     modalRoot.querySelector("#rl-back")?.addEventListener("click", (e) => {
       if (e.target.id === "rl-back") close();
     });
+
+    modalRoot.querySelectorAll("[data-variant]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        playTap();
+        draft.variant = btn.dataset.variant;
+        draw();
+      })
+    );
 
     modalRoot.querySelectorAll("[data-feel]").forEach((btn) =>
       btn.addEventListener("click", () => {

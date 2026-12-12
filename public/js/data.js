@@ -209,13 +209,32 @@ export const QUICK_SIGNALS = [
   "GG crew! 🏆",
 ];
 
+export const AUDIO_TAUNTS = [
+  { id: "airhorn", icon: "📣", label: "Airhorn", line: "blasted an AIRHORN!" },
+  { id: "siren", icon: "🚨", label: "Siren", line: "sounded the POLICE SIREN!" },
+  { id: "crickets", icon: "🦗", label: "Crickets", line: "played AWKWARD CRICKETS…" },
+  { id: "dhappa", icon: "👻", label: "DHAPPA!", line: "yelled DHAPPA!!" },
+];
+
+export const GAME_VARIANTS = [
+  { id: "infected", name: "Infected", icon: "🧟", tag: "Caught Runners join the Seekers!" },
+  { id: "manhunt", name: "Classic Manhunt", icon: "🎯", tag: "Original Seeker(s) hunt solo vs everyone!" },
+];
+
+export const POWER_CRATES = {
+  missile: { icon: "🚀", name: "Tactical Missile", role: "seeker", color: "#ff5a4e" },
+  sonar: { icon: "📡", name: "Super Sonar", role: "seeker", color: "#ffb800" },
+  smoke: { icon: "💨", name: "Smoke Bomb", role: "runner", color: "#8f7dff" },
+  jammer: { icon: "⚡", name: "Blink Jammer", role: "runner", color: "#5bd6ff" },
+};
+
 export const SAFEHOUSE_QUIPS = [
   { line: "Ready to hide?", sub: "Tap Play to open a lobby!" },
   { line: "Try Ghost Cloak!", sub: "Runners can vanish from blinks!" },
   { line: "Drop a Decoy ping!", sub: "Send Seekers the wrong way." },
+  { line: "Grab Street Crates!", sub: "Smoke Bombs, Jammers & Missiles!" },
   { line: "16 Funky Oddballs!", sub: "Check out Vanshi, Disco & Cyber!" },
-  { line: "Watch out for Sonar!", sub: "Seekers can make phones ring." },
-  { line: "Catch = Mugshot!", sub: "Seal every bust with a photo." },
+  { line: "Try Audio Taunts!", sub: "Blast Airhorn or DHAPPA nearby!" },
   { line: "Hide & Seek by Vanshi", sub: "Tap me to bounce!" },
 ];
 

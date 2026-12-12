@@ -74,6 +74,7 @@ class LocalSoloRoom {
     this.rolePreference = rolePref;
     this.settings = {
       feel: "intense",
+      variant: "infected",
       blink_mode: "fixed",
       blink_interval_s: 12,
       blink_min_s: 15,
@@ -89,6 +90,7 @@ class LocalSoloRoom {
       powers_on: true,
       seekers_count: 1,
     };
+    this.customZone = false;
     this.players = new Map();
     this.events = [];
     this.nextEventId = 1;
@@ -96,8 +98,13 @@ class LocalSoloRoom {
     this.catches = [];
     this.selfies = {};
     this.winnerIds = [];
+    this.trails = {};
+    this.lastTrailAt = 0;
     this.initialRunners = 0;
     this.lastBlinkIdx = 0;
+    this.blinkDelayMs = 0;
+    this.smokeEndsAt = null;
+    this.taunt = null;
     this.sonarPulse = null;
     this.powers = { nextId: 1, pickups: [], carried: {}, nextSpawnAt: null, strikes: [], decoys: [] };
 
@@ -208,7 +215,7 @@ class LocalSoloRoom {
   }
 
   recenterOrigin(loc, forceInitial = false) {
-    if (!loc) return;
+    if (!loc || this.customZone) return;
     const isDefaultOrigin =
       Math.abs(this.center.lat - DEFAULT_ORIGIN.lat) < 0.0005 &&
       Math.abs(this.center.lng - DEFAULT_ORIGIN.lng) < 0.0005;
@@ -229,6 +236,17 @@ class LocalSoloRoom {
     }
   }
 
+  setZone(lat, lng, radiusM = null) {
+    this.center = { lat, lng };
+    this.customZone = true;
+    if (radiusM) this.settings.radius_m = Math.max(60, Math.min(1500, Math.round(radiusM)));
+    for (const p of this.players.values()) {
+      p.loc = p.id === this.myId ? { ...this.center } : offsetMeters(this.center, (Math.random() - 0.5) * 28, (Math.random() - 0.5) * 28);
+      p.lastSeen = { ...p.loc };
+    }
+    this.addEvent("system", `Pinned Play Zone (${this.settings.radius_m}m ring) on street map!`);
+  }
+
   start(rolePref = "random") {
     const t = Date.now();
     this.status = "running";
@@ -240,13 +258,18 @@ class LocalSoloRoom {
     this.catches = [];
     this.selfies = {};
     this.winnerIds = [];
+    this.trails = {};
+    this.lastTrailAt = 0;
     this.lastBlinkIdx = 0;
+    this.blinkDelayMs = 0;
+    this.smokeEndsAt = null;
+    this.taunt = null;
     this.sonarPulse = null;
     this.powers = {
       nextId: 1,
       pickups: [],
       carried: {},
-      nextSpawnAt: t + this.settings.headstart_s * 1000 + 16000,
+      nextSpawnAt: t + this.settings.headstart_s * 1000 + 10000,
       strikes: [],
       decoys: [],
     };
@@ -283,9 +306,11 @@ class LocalSoloRoom {
         ? { ...this.center }
         : offsetMeters(this.center, (Math.random() - 0.5) * this.settings.radius_m * 0.7, (Math.random() - 0.5) * this.settings.radius_m * 0.7);
       p.lastSeen = { ...p.loc };
+      this.trails[p.id] = [{ lat: p.loc.lat, lng: p.loc.lng, t, role: p.role }];
     }
     this.initialRunners = all.filter((p) => p.role === "runner").length;
-    this.addEvent("start", `Round started! Seekers: ${seekers.map((s) => s.name).join(", ")}. Head start: ${this.settings.headstart_s}s!`);
+    const modeTag = this.settings.variant === "manhunt" ? "Classic Manhunt" : "Infected";
+    this.addEvent("start", `${modeTag} started! Seekers: ${seekers.map((s) => s.name).join(", ")}. Head start: ${this.settings.headstart_s}s!`);
   }
 
   rematch() {
@@ -298,6 +323,10 @@ class LocalSoloRoom {
     this.catches = [];
     this.selfies = {};
     this.winnerIds = [];
+    this.trails = {};
+    this.blinkDelayMs = 0;
+    this.smokeEndsAt = null;
+    this.taunt = null;
   }
 
   computeCircle(t) {
@@ -354,19 +383,21 @@ class LocalSoloRoom {
 
   computeBlink(t) {
     const s = this.settings;
+    const delay = this.blinkDelayMs || 0;
     const huntAt = this.startedAt + s.headstart_s * 1000;
     if (t < huntAt) {
-      return { active: false, index: 0, endsAt: null, nextAt: huntAt + s.blink_interval_s * 1000 };
+      return { active: false, index: 0, endsAt: null, nextAt: huntAt + s.blink_interval_s * 1000 + delay };
     }
+    const eff = Math.max(huntAt, t - delay);
     const stepMs = s.blink_interval_s * 1000;
-    const idx = Math.floor((t - huntAt) / stepMs);
+    const idx = Math.floor((eff - huntAt) / stepMs);
     const prevAt = huntAt + idx * stepMs;
-    const endsAt = prevAt + s.blink_duration_s * 1000;
+    const endsAt = prevAt + s.blink_duration_s * 1000 + delay;
     return {
       active: idx >= 1 && t < endsAt,
       index: idx,
       endsAt: idx >= 1 ? endsAt : null,
-      nextAt: huntAt + (idx + 1) * stepMs,
+      nextAt: huntAt + (idx + 1) * stepMs + delay,
     };
   }
 
@@ -414,14 +445,51 @@ class LocalSoloRoom {
     this.addEvent("power", `🎭 ${me.name} dropped a Decoy Ping! Seekers fooled!`, me.id);
   }
 
-  collectPickup(pickupId) {
+  sendTaunt(kind = "airhorn") {
     const me = this.players.get(this.myId);
-    if (!me || me.role !== "seeker") return;
-    const idx = this.powers.pickups.findIndex((p) => p.id === pickupId);
+    if (!me) return;
+    const t = Date.now();
+    const lines = {
+      airhorn: "📣 blasted an AIRHORN!",
+      siren: "🚨 sounded the POLICE SIREN!",
+      crickets: "🦗 played AWKWARD CRICKETS…",
+      dhappa: "👻 yelled DHAPPA!!",
+    };
+    this.taunt = { id: `tnt-${t}`, kind, by: me.id, byName: me.name, at: t, endsAt: t + 4500 };
+    this.addEvent("taunt", `${me.name} ${lines[kind] || lines.airhorn}`, me.id);
+  }
+
+  collectPickup(pickupId, actorId = null) {
+    const p = this.players.get(actorId || this.myId);
+    if (!p || p.ghost) return;
+    const idx = this.powers.pickups.findIndex((pk) => pk.id === pickupId);
     if (idx === -1) return;
+    const pk = this.powers.pickups[idx];
+    const kind = pk.kind || "missile";
+    const seekerCrate = kind === "missile" || kind === "sonar";
+    if (seekerCrate && p.role !== "seeker") return;
+    if (!seekerCrate && p.role !== "runner") return;
     this.powers.pickups.splice(idx, 1);
-    this.powers.carried[me.id] = (this.powers.carried[me.id] || 0) + 1;
-    this.addEvent("power", `${me.name} picked up a Tactical Missile!`, me.id);
+    const t = Date.now();
+    if (kind === "missile") {
+      this.powers.carried[p.id] = (this.powers.carried[p.id] || 0) + 1;
+      this.addEvent("power", `🚀 ${p.name} picked up a Tactical Missile!`, p.id);
+    } else if (kind === "sonar") {
+      p.sonar += 1;
+      this.sonarPulse = { by: p.id, byName: p.name, at: t, endsAt: t + 5500 };
+      for (const other of this.players.values()) {
+        if (other.role === "runner" && !other.ghost && other.loc && !(other.cloakEndsAt && t < other.cloakEndsAt)) {
+          other.lastSeen = { ...other.loc };
+        }
+      }
+      this.addEvent("sonar", `📡 ${p.name} grabbed SUPER SONAR (+1 charge & instant ping)!`, p.id);
+    } else if (kind === "smoke") {
+      this.smokeEndsAt = t + 8500;
+      this.addEvent("power", `💨 ${p.name} popped a SMOKE BOMB! Seeker radars jammed for 8s!`, p.id);
+    } else if (kind === "jammer") {
+      this.blinkDelayMs = (this.blinkDelayMs || 0) + 12000;
+      this.addEvent("power", `⚡ ${p.name} triggered BLINK JAMMER (+12s before next blink)!`, p.id);
+    }
   }
 
   fireMissile(targetId) {
@@ -449,8 +517,9 @@ class LocalSoloRoom {
   submitClaim(seekerId, runnerId, photo) {
     const seeker = this.players.get(seekerId);
     const runner = this.players.get(runnerId);
-    if (!seeker || !runner || runner.role !== "runner") return;
+    if (!seeker || !runner || runner.role !== "runner" || runner.ghost) return;
     const t = Date.now();
+    const catchDistM = seeker.loc && runner.loc ? Math.round(distanceMeters(seeker.loc, runner.loc)) : null;
     const claim = {
       id: `clm-${t}-${Math.random().toString(36).slice(2, 6)}`,
       caseNo: `VNS-${String(this.catches.length + 1).padStart(3, "0")}`,
@@ -459,6 +528,7 @@ class LocalSoloRoom {
       runnerId,
       runnerName: runner.name,
       photo: photo || renderSyntheticMugshot(runner, `VNS-${String(this.catches.length + 1).padStart(3, "0")}`),
+      catchDistM,
       status: "pending",
       createdAt: t,
       expiresAt: t + 10000,
@@ -466,7 +536,7 @@ class LocalSoloRoom {
       frame: runner.frame || "frame_vanshi",
     };
     this.claims.push(claim);
-    this.addEvent("claim", `${seeker.name} snapped ${runner.name}'s mugshot!`, seekerId, runnerId);
+    this.addEvent("claim", `${seeker.name} snapped ${runner.name}'s mugshot${catchDistM !== null ? ` at ${catchDistM}m` : ""}!`, seekerId, runnerId);
     if (runner.bot) this._confirmClaim(claim);
   }
 
@@ -492,10 +562,14 @@ class LocalSoloRoom {
     const seeker = this.players.get(claim.seekerId);
     const runner = this.players.get(claim.runnerId);
     if (runner) {
-      runner.role = "seeker";
       runner.health = 0;
       runner.caught = true;
-      runner.activeAt = t + (this.settings.stun_s || 10) * 1000;
+      if (this.settings.variant === "manhunt") {
+        runner.ghost = true;
+      } else {
+        runner.role = "seeker";
+        runner.activeAt = t + (this.settings.stun_s || 10) * 1000;
+      }
     }
     if (seeker) {
       seeker.sonar += 1;
@@ -513,6 +587,8 @@ class LocalSoloRoom {
       frame: claim.frame,
       bustMove: claim.bustMove,
       photo: claim.photo,
+      catchDistM: claim.catchDistM,
+      loc: runner?.loc ? { ...runner.loc } : null,
       at: t,
       optedOut: false,
     };
@@ -567,19 +643,47 @@ class LocalSoloRoom {
     // Expire old decoys
     this.powers.decoys = this.powers.decoys.filter((d) => t < d.endsAt);
 
-    // Spawn missiles
-    if (this.settings.powers_on && t >= huntAt && t < endsAt - 30000 && this.powers.nextSpawnAt && t >= this.powers.nextSpawnAt) {
-      if (this.powers.pickups.length < 2) {
+    // Record GPS route breadcrumbs every ~2.8s for Post-Round Street Replay
+    if (t - (this.lastTrailAt || 0) >= 2800) {
+      this.lastTrailAt = t;
+      for (const p of this.players.values()) {
+        if (!p.ghost && p.loc) {
+          const arr = (this.trails[p.id] = this.trails[p.id] || []);
+          arr.push({ lat: p.loc.lat, lng: p.loc.lng, t, role: p.role });
+          if (arr.length > 120) this.trails[p.id] = arr.slice(-120);
+        }
+      }
+    }
+
+    // Spawn 4-kind Street Power-Up Crates
+    if (this.settings.powers_on && t >= huntAt && t < endsAt - 20000 && this.powers.nextSpawnAt && t >= this.powers.nextSpawnAt) {
+      if (this.powers.pickups.length < 4) {
         const ang = Math.random() * Math.PI * 2;
-        const d = (0.18 + Math.random() * 0.56) * circle.radius;
+        const d = (0.16 + Math.random() * 0.6) * circle.radius;
+        const kinds = ["missile", "sonar", "smoke", "jammer"];
         this.powers.pickups.push({
           id: this.powers.nextId++,
-          kind: "missile",
+          kind: kinds[Math.floor(Math.random() * kinds.length)],
           loc: offsetMeters(circle.center, Math.cos(ang) * d, Math.sin(ang) * d),
           spawnedAt: t,
         });
       }
-      this.powers.nextSpawnAt = t + 32000;
+      this.powers.nextSpawnAt = t + 22000;
+    }
+
+    // Auto-collect matching street crate within 18m!
+    if (this.powers.pickups.length && t >= huntAt) {
+      const me = this.players.get(this.myId);
+      if (me && !me.ghost && me.loc) {
+        for (const pk of [...this.powers.pickups]) {
+          const seekerCrate = pk.kind === "missile" || pk.kind === "sonar";
+          if ((seekerCrate && me.role === "seeker") || (!seekerCrate && me.role === "runner")) {
+            if (distanceMeters(me.loc, pk.loc) <= 18) {
+              this.collectPickup(pk.id, me.id);
+            }
+          }
+        }
+      }
     }
 
     // Smart Bot AI (bots also get tricked by Decoys!)
@@ -702,7 +806,7 @@ class LocalSoloRoom {
       const cloaked = p.cloakEndsAt && t < p.cloakEndsAt;
       let loc = p.loc;
       let stale = false;
-      if (running && !isMe && p.role === "runner" && me?.role === "seeker") {
+      if (running && !isMe && p.role === "runner" && me?.role === "seeker" && !me.ghost) {
         if (cloaked && !this.finalAt) {
           loc = null;
         } else if ((blink && blink.active) || this.finalAt) {
@@ -721,6 +825,13 @@ class LocalSoloRoom {
       };
     });
 
+    const visPickups =
+      me && !me.ghost
+        ? me.role === "seeker"
+          ? this.powers.pickups.filter((pk) => pk.kind === "missile" || pk.kind === "sonar")
+          : this.powers.pickups.filter((pk) => pk.kind === "smoke" || pk.kind === "jammer")
+        : this.powers.pickups;
+
     return {
       isSolo: true,
       serverTime: t,
@@ -729,6 +840,7 @@ class LocalSoloRoom {
       status: this.status,
       settings: { ...this.settings },
       center: this.center,
+      customZone: this.customZone,
       startedAt: this.startedAt,
       huntAt,
       endsAt,
@@ -746,10 +858,13 @@ class LocalSoloRoom {
       catches: this.catches,
       selfies: { ...this.selfies },
       winnerIds: this.winnerIds,
+      trails: this.status === "ended" ? this.trails : null,
       sonarPulse: this.sonarPulse && t < this.sonarPulse.endsAt ? this.sonarPulse : null,
+      smokeEndsAt: this.smokeEndsAt && t < this.smokeEndsAt ? this.smokeEndsAt : null,
+      taunt: this.taunt && t < this.taunt.endsAt ? this.taunt : null,
       powers: {
         on: !!this.settings.powers_on,
-        pickups: me?.role === "seeker" ? this.powers.pickups : [],
+        pickups: visPickups,
         carried: this.powers.carried[this.myId] || 0,
         strikes: this.powers.strikes.filter((s) => t < s.endsAt),
         decoys: this.powers.decoys.filter((d) => t < d.endsAt),
@@ -772,7 +887,32 @@ export class GameClient {
     this.gpsState = "idle"; // "idle" | "locking" | "locked" | "denied" | "error"
     this.gpsAccuracy = null;
     this.gpsError = "";
+    this.compassHeading = null;
+    this._compassHandler = null;
     this.manualMove = false;
+    this.startCompass();
+  }
+
+  startCompass() {
+    if (this._compassHandler || typeof window === "undefined") return;
+    let lastEmit = 0;
+    this._compassHandler = (ev) => {
+      let deg = null;
+      if (typeof ev.webkitCompassHeading === "number" && !Number.isNaN(ev.webkitCompassHeading)) {
+        deg = ev.webkitCompassHeading;
+      } else if (typeof ev.alpha === "number" && !Number.isNaN(ev.alpha)) {
+        deg = (360 - ev.alpha) % 360;
+      }
+      if (deg === null) return;
+      this.compassHeading = (deg + 360) % 360;
+      const now = Date.now();
+      if (now - lastEmit > 450 && this.snap?.status === "running") {
+        lastEmit = now;
+        if (this.onUpdate) this.onUpdate(this.snap);
+      }
+    };
+    window.addEventListener("deviceorientationabsolute", this._compassHandler, true);
+    window.addEventListener("deviceorientation", this._compassHandler, true);
   }
 
   _profilePayload() {
@@ -980,6 +1120,11 @@ export class GameClient {
     this._emit(await this._api(`/api/rooms/${this.code}/settings`, { playerId: loadProfile().id, settings }));
   }
 
+  async setZone(lat, lng, radiusM = null) {
+    if (this.mode === "solo") { this.solo.setZone(lat, lng, radiusM); this._emit(this.solo.snapshot()); return; }
+    this._emit(await this._api(`/api/rooms/${this.code}/zone`, { playerId: loadProfile().id, lat, lng, radius_m: radiusM }));
+  }
+
   async startRound(rolePreference = "random") {
     if (this.mode === "solo") { this.solo.start(rolePreference); this._emit(this.solo.snapshot()); return; }
     this._emit(await this._api(`/api/rooms/${this.code}/start`, { playerId: loadProfile().id, rolePreference }));
@@ -1015,6 +1160,11 @@ export class GameClient {
   async dropDecoy() {
     if (this.mode === "solo") { this.solo.dropDecoy(); this._emit(this.solo.snapshot()); return; }
     this._emit(await this._api(`/api/rooms/${this.code}/decoy`, { playerId: loadProfile().id }));
+  }
+
+  async sendTaunt(kind = "airhorn") {
+    if (this.mode === "solo") { this.solo.sendTaunt(kind); this._emit(this.solo.snapshot()); return; }
+    await this._api(`/api/rooms/${this.code}/taunt`, { playerId: loadProfile().id, kind });
   }
 
   async collectPickup(pickupId) {

@@ -162,6 +162,7 @@ public class LocalGameServer {
                 JSONObject ok = new JSONObject();
                 ok.put("ok", true);
                 ok.put("app", "Hide and Seek by Vanshi (Android)");
+                ok.put("version", "3.0");
                 ok.put("rooms", rooms.size());
                 sendJson(out, 200, ok);
                 sock.close();
@@ -497,13 +498,32 @@ public class LocalGameServer {
                     JSONObject s = body.optJSONObject("settings");
                     if (s != null) {
                         r.feel = s.optString("feel", r.feel);
+                        String vr = s.optString("variant", r.variant);
+                        if (vr.equals("infected") || vr.equals("manhunt")) r.variant = vr;
                         r.roundMin = clamp(s.optInt("round_min", r.roundMin), 2, 40);
                         r.radiusM = clamp(s.optInt("radius_m", r.radiusM), 60, 1500);
                         r.headstartS = clamp(s.optInt("headstart_s", r.headstartS), 10, 300);
                         r.blinkIntervalS = clamp(s.optInt("blink_interval_s", r.blinkIntervalS), 8, 60);
+                        r.catchMaxM = clamp(s.optInt("catch_max_m", r.catchMaxM), 15, 80);
                         r.seekersCount = clamp(s.optInt("seekers_count", r.seekersCount), 1, 5);
                         if (s.has("powers_on")) r.powersOn = s.optBoolean("powers_on", true);
                     }
+                    broadcast(r);
+                    return buildSnapshot(r, uid);
+                }
+                case "zone": {
+                    if (!uid.equals(r.hostId) || !r.status.equals("lobby")) throw new IllegalArgumentException("Host only in lobby");
+                    r.centerLat = body.optDouble("lat", r.centerLat);
+                    r.centerLng = body.optDouble("lng", r.centerLng);
+                    r.customZone = true;
+                    if (body.has("radius_m")) r.radiusM = clamp(body.optInt("radius_m", r.radiusM), 60, 1500);
+                    for (Player pl : r.players.values()) {
+                        if (pl.bot) {
+                            double[] pt = offset(r.centerLat, r.centerLng, (rng.nextDouble() - 0.5) * 32, (rng.nextDouble() - 0.5) * 32);
+                            pl.lat = pt[0]; pl.lng = pt[1]; pl.hasLoc = true;
+                        }
+                    }
+                    r.addEvent("system", "Host pinned the Play Zone (" + r.radiusM + "m ring) on the street map!", uid, null, null);
                     broadcast(r);
                     return buildSnapshot(r, uid);
                 }
@@ -525,7 +545,12 @@ public class LocalGameServer {
                     r.catches.clear();
                     r.selfies.clear();
                     r.winnerIds.clear();
+                    r.trails.clear();
                     r.decoys.clear();
+                    r.blinkDelayMs = 0;
+                    r.smokeEndsAt = 0;
+                    r.tauntEndsAt = 0;
+                    r.tauntId = null;
                     for (Player pl : r.players.values()) {
                         pl.role = "runner";
                         pl.health = 100;
@@ -551,10 +576,33 @@ public class LocalGameServer {
                         p.lng = body.optDouble("lng", p.lng);
                         p.hasLoc = true;
                         p.heading = body.optDouble("heading", p.heading);
-                        if (r.status.equals("lobby") && uid.equals(r.hostId) && body.optBoolean("recenter", false)) {
+                        if (r.status.equals("lobby") && uid.equals(r.hostId) && body.optBoolean("recenter", false) && !r.customZone) {
                             r.centerLat = p.lat;
                             r.centerLng = p.lng;
                         }
+                        broadcast(r);
+                    }
+                    JSONObject ok = new JSONObject();
+                    ok.put("ok", true);
+                    return ok;
+                }
+                case "taunt": {
+                    Player p = r.players.get(uid);
+                    if (p != null) {
+                        String kind = body.optString("kind", "airhorn");
+                        String msg = "📣 blasted an AIRHORN!";
+                        if (kind.equals("siren")) msg = "🚨 sounded the POLICE SIREN!";
+                        else if (kind.equals("crickets")) msg = "🦗 played AWKWARD CRICKETS…";
+                        else if (kind.equals("dhappa")) msg = "👻 yelled DHAPPA!!";
+                        else kind = "airhorn";
+                        long t = System.currentTimeMillis();
+                        r.tauntId = "tnt-" + UUID.randomUUID().toString().substring(0, 8);
+                        r.tauntKind = kind;
+                        r.tauntBy = uid;
+                        r.tauntByName = p.name;
+                        r.tauntAt = t;
+                        r.tauntEndsAt = t + 4500L;
+                        r.addEvent("taunt", p.name + " " + msg, uid, null, null);
                         broadcast(r);
                     }
                     JSONObject ok = new JSONObject();
@@ -618,15 +666,19 @@ public class LocalGameServer {
                 case "pickup": {
                     int pkId = body.optInt("pickupId", -1);
                     Player p = r.players.get(uid);
-                    if (p == null || !p.role.equals("seeker")) throw new IllegalArgumentException("Seekers only");
+                    if (p == null || p.ghost) throw new IllegalArgumentException("Cannot collect crate");
                     Iterator<Pickup> it = r.pickups.iterator();
-                    boolean found = false;
+                    Pickup found = null;
                     while (it.hasNext()) {
-                        if (it.next().id == pkId) { it.remove(); found = true; break; }
+                        Pickup cur = it.next();
+                        if (cur.id == pkId) { found = cur; break; }
                     }
-                    if (!found) throw new IllegalArgumentException("Already collected");
-                    r.carried.put(uid, r.carried.getOrDefault(uid, 0) + 1);
-                    r.addEvent("power", p.name + " picked up a Tactical Missile!", uid, null, null);
+                    if (found == null) throw new IllegalArgumentException("Already collected");
+                    boolean seekerCrate = found.kind.equals("missile") || found.kind.equals("sonar");
+                    if (seekerCrate && !p.role.equals("seeker")) throw new IllegalArgumentException("Seeker crate only!");
+                    if (!seekerCrate && !p.role.equals("runner")) throw new IllegalArgumentException("Runner crate only!");
+                    r.pickups.remove(found);
+                    applyPickup(r, p, found);
                     broadcast(r);
                     return buildSnapshot(r, uid);
                 }
@@ -658,10 +710,23 @@ public class LocalGameServer {
                     String rid = body.optString("runnerId", "");
                     Player seeker = r.players.get(uid);
                     Player runner = r.players.get(rid);
-                    if (seeker == null || runner == null || !runner.role.equals("runner")) {
+                    if (seeker == null || runner == null || !seeker.role.equals("seeker") || !runner.role.equals("runner") || runner.ghost) {
                         throw new IllegalArgumentException("Invalid catch");
                     }
                     long t = System.currentTimeMillis();
+                    if (seeker.activeAt > 0 && t < seeker.activeAt) {
+                        throw new IllegalArgumentException("Seeker is waiting / stunned");
+                    }
+                    int catchDistM = 0;
+                    boolean hasCatchDist = false;
+                    if (seeker.hasLoc && runner.hasLoc) {
+                        double dist = distM(seeker.lat, seeker.lng, runner.lat, runner.lng);
+                        catchDistM = (int) Math.round(dist);
+                        hasCatchDist = true;
+                        if (!runner.bot && dist > r.catchMaxM + 15.0) {
+                            throw new IllegalArgumentException("Too far to verify catch (" + catchDistM + "m away — get within " + r.catchMaxM + "m)!");
+                        }
+                    }
                     Claim cl = new Claim();
                     cl.id = "clm-" + UUID.randomUUID().toString().substring(0, 8);
                     cl.caseNo = String.format("VNS-%03d", r.catches.size() + 1);
@@ -672,10 +737,13 @@ public class LocalGameServer {
                     cl.photo = body.optString("photo", "");
                     cl.bustMove = seeker.bustMove;
                     cl.frame = runner.frame;
+                    cl.catchDistM = catchDistM;
+                    cl.hasCatchDist = hasCatchDist;
                     cl.createdAt = t;
                     cl.expiresAt = t + 10_000;
                     r.claims.add(cl);
-                    r.addEvent("claim", seeker.name + " snapped " + runner.name + "'s mugshot!", uid, rid, null);
+                    String distTxt = hasCatchDist ? (" at " + catchDistM + "m") : "";
+                    r.addEvent("claim", seeker.name + " snapped " + runner.name + "'s mugshot" + distTxt + "!", uid, rid, null);
                     if (runner.bot) confirmClaim(r, cl);
                     broadcast(r);
                     return buildSnapshot(r, uid);
@@ -753,15 +821,21 @@ public class LocalGameServer {
         r.catches.clear();
         r.selfies.clear();
         r.winnerIds.clear();
+        r.trails.clear();
+        r.lastTrailAt = 0;
         r.pickups.clear();
         r.carried.clear();
         r.strikes.clear();
         r.decoys.clear();
         r.lastBlinkIdx = 0;
-        r.nextSpawnAt = t + r.headstartS * 1000L + 22_000L;
+        r.blinkDelayMs = 0;
+        r.smokeEndsAt = 0;
+        r.tauntEndsAt = 0;
+        r.tauntId = null;
+        r.nextSpawnAt = t + r.headstartS * 1000L + 18_000L;
 
         Player host = r.players.get(r.hostId);
-        if (host != null && host.hasLoc) {
+        if (host != null && host.hasLoc && !r.customZone) {
             r.centerLat = host.lat;
             r.centerLng = host.lng;
         }
@@ -801,9 +875,43 @@ public class LocalGameServer {
                 p.lat = pt[0]; p.lng = pt[1]; p.hasLoc = true;
             }
             p.lastLat = p.lat; p.lastLng = p.lng; p.hasLast = true;
+            List<TrailPt> tp = new ArrayList<>();
+            TrailPt pt0 = new TrailPt();
+            pt0.lat = p.lat; pt0.lng = p.lng; pt0.t = t; pt0.role = p.role;
+            tp.add(pt0);
+            r.trails.put(p.id, tp);
         }
         r.initialRunners = runnersCount;
-        r.addEvent("start", "Round started! Runners have " + r.headstartS + "s head start!", seekers.get(0).id, null, null);
+        String modeTag = r.variant.equals("manhunt") ? "Classic Manhunt" : "Infected";
+        r.addEvent("start", modeTag + " started! Runners have " + r.headstartS + "s head start!", seekers.get(0).id, null, null);
+    }
+
+    private void applyPickup(Room r, Player p, Pickup pk) {
+        long t = System.currentTimeMillis();
+        if (pk.kind.equals("missile")) {
+            r.carried.put(p.id, r.carried.getOrDefault(p.id, 0) + 1);
+            r.addEvent("power", "🚀 " + p.name + " picked up a Tactical Missile!", p.id, null, null);
+        } else if (pk.kind.equals("sonar")) {
+            p.sonar += 1;
+            r.sonarBy = p.id;
+            r.sonarByName = p.name;
+            r.sonarAt = t;
+            r.sonarEndsAt = t + 6000;
+            for (Player other : r.players.values()) {
+                if (other.role.equals("runner") && !other.ghost && other.hasLoc && !(other.cloakEndsAt > t)) {
+                    other.lastLat = other.lat;
+                    other.lastLng = other.lng;
+                    other.hasLast = true;
+                }
+            }
+            r.addEvent("sonar", "📡 " + p.name + " grabbed SUPER SONAR (+1 charge & instant ping)!", p.id, null, null);
+        } else if (pk.kind.equals("smoke")) {
+            r.smokeEndsAt = t + 8500L;
+            r.addEvent("power", "💨 " + p.name + " popped a SMOKE BOMB! Seeker radars jammed for 8s!", p.id, null, null);
+        } else if (pk.kind.equals("jammer")) {
+            r.blinkDelayMs += 12_000L;
+            r.addEvent("power", "⚡ " + p.name + " triggered BLINK JAMMER (+12s before next blink)!", p.id, null, null);
+        }
     }
 
     private void confirmClaim(Room r, Claim cl) {
@@ -813,10 +921,14 @@ public class LocalGameServer {
         Player seeker = r.players.get(cl.seekerId);
         Player runner = r.players.get(cl.runnerId);
         if (runner != null) {
-            runner.role = "seeker";
             runner.health = 0;
             runner.caught = true;
-            runner.activeAt = t + 12_000L;
+            if (r.variant.equals("manhunt")) {
+                runner.ghost = true;
+            } else {
+                runner.role = "seeker";
+                runner.activeAt = t + 12_000L;
+            }
         }
         if (seeker != null) {
             seeker.sonar += 1;
@@ -834,13 +946,22 @@ public class LocalGameServer {
         rec.bustMove = cl.bustMove;
         rec.photo = cl.photo;
         rec.at = t;
+        rec.catchDistM = cl.catchDistM;
+        rec.hasCatchDist = cl.hasCatchDist;
+        if (runner != null && runner.hasLoc) {
+            rec.locLat = runner.lat;
+            rec.locLng = runner.lng;
+            rec.hasLoc = true;
+        }
         r.catches.add(rec);
-        r.addEvent("catch", "BUSTED! " + cl.runnerName + " was caught by " + cl.seekerName + "!", cl.seekerId, cl.runnerId, null);
+        String suffix = r.variant.equals("manhunt") ? " (Eliminated — Ghost mode!)" : " (Infected — joins Seekers!)";
+        r.addEvent("catch", "BUSTED! " + cl.runnerName + " was caught by " + cl.seekerName + "!" + suffix, cl.seekerId, cl.runnerId, null);
         checkEnd(r);
     }
 
     private void tickAllRooms() {
         long t = System.currentTimeMillis();
+        final String[] crateKinds = {"missile", "sonar", "smoke", "jammer"};
         for (Room r : rooms.values()) {
             synchronized (r) {
                 if (!r.status.equals("running")) continue;
@@ -856,8 +977,9 @@ public class LocalGameServer {
 
                 long huntAt = r.startedAt + r.headstartS * 1000L;
                 long endsAt = huntAt + r.roundMin * 60_000L;
-                int blinkIdx = t >= huntAt ? (int) ((t - huntAt) / (r.blinkIntervalS * 1000L)) : 0;
-                boolean blinkActive = blinkIdx >= 1 && t < (huntAt + blinkIdx * r.blinkIntervalS * 1000L + 5000L);
+                long effHunt = huntAt + r.blinkDelayMs;
+                int blinkIdx = t >= effHunt ? (int) ((t - effHunt) / (r.blinkIntervalS * 1000L)) : 0;
+                boolean blinkActive = blinkIdx >= 1 && t < (effHunt + blinkIdx * r.blinkIntervalS * 1000L + 5000L);
                 if (blinkActive && blinkIdx != r.lastBlinkIdx) {
                     r.lastBlinkIdx = blinkIdx;
                     for (Player p : r.players.values()) {
@@ -914,16 +1036,49 @@ public class LocalGameServer {
                     }
                 }
 
-                if (r.powersOn && t >= huntAt && t < endsAt - 30_000L && t >= r.nextSpawnAt && r.pickups.size() < 2) {
+                if (t - r.lastTrailAt >= 3000L) {
+                    r.lastTrailAt = t;
+                    for (Player p : r.players.values()) {
+                        if (!p.ghost && p.hasLoc) {
+                            List<TrailPt> pts = r.trails.computeIfAbsent(p.id, k -> new ArrayList<>());
+                            TrailPt pt = new TrailPt();
+                            pt.lat = p.lat; pt.lng = p.lng; pt.t = t; pt.role = p.role;
+                            pts.add(pt);
+                            if (pts.size() > 120) pts.remove(0);
+                        }
+                    }
+                }
+
+                if (r.powersOn && t >= huntAt && t < endsAt - 25_000L && t >= r.nextSpawnAt && r.pickups.size() < 4) {
                     double ang = rng.nextDouble() * Math.PI * 2;
-                    double d = (0.2 + rng.nextDouble() * 0.55) * curRadius;
+                    double d = (0.15 + rng.nextDouble() * 0.60) * curRadius;
                     double[] pt = offset(r.centerLat, r.centerLng, Math.cos(ang) * d, Math.sin(ang) * d);
                     Pickup pk = new Pickup();
                     pk.id = r.nextPowerId++;
+                    pk.kind = crateKinds[rng.nextInt(crateKinds.length)];
                     pk.lat = pt[0]; pk.lng = pt[1];
                     r.pickups.add(pk);
-                    r.nextSpawnAt = t + 45_000L;
+                    r.nextSpawnAt = t + 32_000L;
                     changed = true;
+                }
+
+                if (!r.pickups.isEmpty() && t >= huntAt) {
+                    Iterator<Pickup> pit = r.pickups.iterator();
+                    while (pit.hasNext()) {
+                        Pickup pk = pit.next();
+                        boolean seekerCrate = pk.kind.equals("missile") || pk.kind.equals("sonar");
+                        for (Player p : r.players.values()) {
+                            if (p.ghost || !p.hasLoc) continue;
+                            if (seekerCrate && !p.role.equals("seeker")) continue;
+                            if (!seekerCrate && !p.role.equals("runner")) continue;
+                            if (distM(p.lat, p.lng, pk.lat, pk.lng) <= 18.0) {
+                                pit.remove();
+                                applyPickup(r, p, pk);
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
                 }
 
                 checkEnd(r);
@@ -990,10 +1145,11 @@ public class LocalGameServer {
             boolean isRun = r.status.equals("running");
             long huntAt = r.startedAt > 0 ? r.startedAt + r.headstartS * 1000L : 0;
             long endsAt = huntAt > 0 ? huntAt + r.roundMin * 60_000L : 0;
-            int blinkIdx = isRun && t >= huntAt ? (int) ((t - huntAt) / (r.blinkIntervalS * 1000L)) : 0;
-            long blinkEnds = huntAt + blinkIdx * r.blinkIntervalS * 1000L + 5000L;
+            long effHunt = huntAt + r.blinkDelayMs;
+            int blinkIdx = isRun && t >= effHunt ? (int) ((t - effHunt) / (r.blinkIntervalS * 1000L)) : 0;
+            long blinkEnds = effHunt + blinkIdx * r.blinkIntervalS * 1000L + 5000L;
             boolean blinkActive = isRun && blinkIdx >= 1 && t < blinkEnds;
-            long nextBlink = huntAt + (blinkIdx + 1) * r.blinkIntervalS * 1000L;
+            long nextBlink = effHunt + (blinkIdx + 1) * r.blinkIntervalS * 1000L;
 
             Player viewer = r.players.get(viewerId);
             JSONObject out = new JSONObject();
@@ -1004,16 +1160,18 @@ public class LocalGameServer {
 
             JSONObject s = new JSONObject();
             s.put("feel", r.feel);
+            s.put("variant", r.variant);
             s.put("round_min", r.roundMin);
             s.put("radius_m", r.radiusM);
             s.put("headstart_s", r.headstartS);
             s.put("blink_interval_s", r.blinkIntervalS);
-            s.put("catch_max_m", 35);
+            s.put("catch_max_m", r.catchMaxM);
             s.put("seekers_count", r.seekersCount);
             s.put("powers_on", r.powersOn);
             out.put("settings", s);
 
             out.put("center", latLngJson(r.centerLat, r.centerLng));
+            out.put("customZone", r.customZone);
             if (r.startedAt > 0) out.put("startedAt", r.startedAt);
             if (huntAt > 0) out.put("huntAt", huntAt);
             if (endsAt > 0) out.put("endsAt", endsAt);
@@ -1052,8 +1210,8 @@ public class LocalGameServer {
                     }
                     if (bestD < Double.MAX_VALUE) {
                         JSONObject prox = new JSONObject();
-                        String tier = bestD <= 35 ? "catch" : bestD <= 55 ? "hot" : bestD <= 110 ? "warm" : "cold";
-                        String label = bestD <= 35 ? "🔥 IN CATCH RANGE!" : bestD <= 55 ? "🔥 BURNING HOT!" : bestD <= 110 ? "🟠 GETTING WARM" : "🧊 COLD SIGNAL";
+                        String tier = bestD <= r.catchMaxM ? "catch" : bestD <= 55 ? "hot" : bestD <= 110 ? "warm" : "cold";
+                        String label = bestD <= r.catchMaxM ? "🔥 IN CATCH RANGE!" : bestD <= 55 ? "🔥 BURNING HOT!" : bestD <= 110 ? "🟠 GETTING WARM" : "🧊 COLD SIGNAL";
                         prox.put("tier", tier);
                         prox.put("label", label);
                         prox.put("distM", Math.round(bestD));
@@ -1091,7 +1249,7 @@ public class LocalGameServer {
                 boolean stale = false;
                 if (!isRun) {
                     if (p.hasLoc) po.put("loc", latLngJson(p.lat, p.lng));
-                } else if (isMe || p.role.equals("seeker") || (viewer != null && viewer.role.equals("runner"))) {
+                } else if (isMe || p.role.equals("seeker") || (viewer != null && (viewer.role.equals("runner") || viewer.ghost))) {
                     if (p.hasLoc) po.put("loc", latLngJson(p.lat, p.lng));
                 } else {
                     if (r.finalAt > 0) {
@@ -1128,6 +1286,7 @@ public class LocalGameServer {
                     co.put("runnerName", cl.runnerName);
                     co.put("photo", cl.photo);
                     co.put("expiresAt", cl.expiresAt);
+                    if (cl.hasCatchDist) co.put("catchDistM", cl.catchDistM);
                     pend.put(co);
                 }
             }
@@ -1147,6 +1306,9 @@ public class LocalGameServer {
                 co.put("bustMove", cr.bustMove);
                 co.put("photo", cr.photo);
                 co.put("optedOut", cr.optedOut);
+                co.put("at", cr.at);
+                if (cr.hasCatchDist) co.put("catchDistM", cr.catchDistM);
+                if (cr.hasLoc) co.put("loc", latLngJson(cr.locLat, cr.locLng));
                 cats.put(co);
             }
             out.put("catches", cats);
@@ -1159,6 +1321,23 @@ public class LocalGameServer {
             for (String w : r.winnerIds) wins.put(w);
             out.put("winnerIds", wins);
 
+            if (r.status.equals("ended")) {
+                JSONObject trailsObj = new JSONObject();
+                for (Map.Entry<String, List<TrailPt>> en : r.trails.entrySet()) {
+                    JSONArray arr = new JSONArray();
+                    for (TrailPt pt : en.getValue()) {
+                        JSONObject to = new JSONObject();
+                        to.put("lat", pt.lat);
+                        to.put("lng", pt.lng);
+                        to.put("t", pt.t);
+                        to.put("role", pt.role);
+                        arr.put(to);
+                    }
+                    trailsObj.put(en.getKey(), arr);
+                }
+                out.put("trails", trailsObj);
+            }
+
             if (r.sonarEndsAt > t) {
                 JSONObject sp = new JSONObject();
                 sp.put("by", r.sonarBy);
@@ -1167,16 +1346,33 @@ public class LocalGameServer {
                 sp.put("endsAt", r.sonarEndsAt);
                 out.put("sonarPulse", sp);
             }
+            if (r.smokeEndsAt > t) {
+                out.put("smokeEndsAt", r.smokeEndsAt);
+            }
+            if (r.tauntEndsAt > t && r.tauntId != null) {
+                JSONObject to = new JSONObject();
+                to.put("id", r.tauntId);
+                to.put("kind", r.tauntKind);
+                to.put("by", r.tauntBy);
+                to.put("byName", r.tauntByName);
+                to.put("at", r.tauntAt);
+                to.put("endsAt", r.tauntEndsAt);
+                out.put("taunt", to);
+            }
 
             JSONObject pw = new JSONObject();
             pw.put("on", r.powersOn);
             pw.put("carried", r.carried.getOrDefault(viewerId, 0));
             JSONArray pks = new JSONArray();
-            if (viewer != null && viewer.role.equals("seeker")) {
-                for (Pickup pk : r.pickups) {
+            for (Pickup pk : r.pickups) {
+                boolean seekerCrate = pk.kind.equals("missile") || pk.kind.equals("sonar");
+                boolean show = viewer == null || viewer.ghost
+                        || (viewer.role.equals("seeker") && seekerCrate)
+                        || (viewer.role.equals("runner") && !seekerCrate);
+                if (show) {
                     JSONObject po = new JSONObject();
                     po.put("id", pk.id);
-                    po.put("kind", "missile");
+                    po.put("kind", pk.kind);
                     po.put("loc", latLngJson(pk.lat, pk.lng));
                     pks.put(po);
                 }
@@ -1285,11 +1481,12 @@ public class LocalGameServer {
         Player(String id, String name) { this.id = id; this.name = name; }
     }
 
-    private static class Pickup { int id; double lat, lng; }
+    private static class TrailPt { double lat, lng; long t; String role; }
+    private static class Pickup { int id; String kind = "missile"; double lat, lng; }
     private static class Decoy { int id; String ownerId, ownerName; JSONObject avatar; double lat, lng; long endsAt; }
     private static class Strike { int id; String fromId, fromName, targetId, targetName; double fromLat, fromLng, toLat, toLng; long at, endsAt; }
-    private static class Claim { String id, caseNo, seekerId, seekerName, runnerId, runnerName, photo, bustMove, frame, status = "pending"; long createdAt, expiresAt; }
-    private static class CatchRec { String id, caseNo, seekerId, seekerName, runnerId, runnerName, frame, bustMove, photo; JSONObject runnerAvatar; long at; boolean optedOut = false; }
+    private static class Claim { String id, caseNo, seekerId, seekerName, runnerId, runnerName, photo, bustMove, frame, status = "pending"; long createdAt, expiresAt; int catchDistM; boolean hasCatchDist = false; }
+    private static class CatchRec { String id, caseNo, seekerId, seekerName, runnerId, runnerName, frame, bustMove, photo; JSONObject runnerAvatar; long at; boolean optedOut = false; int catchDistM; boolean hasCatchDist = false; double locLat, locLng; boolean hasLoc = false; }
 
     private static class Room {
         final String code;
@@ -1297,10 +1494,15 @@ public class LocalGameServer {
         String status = "lobby";
         String seed = UUID.randomUUID().toString();
         double centerLat = 28.6139, centerLng = 77.2090;
+        boolean customZone = false;
         String feel = "standard";
-        int roundMin = 15, radiusM = 250, headstartS = 45, blinkIntervalS = 15, seekersCount = 1;
+        String variant = "infected";
+        int roundMin = 15, radiusM = 250, headstartS = 45, blinkIntervalS = 15, catchMaxM = 35, seekersCount = 1;
         boolean powersOn = true;
-        long startedAt = 0, endedAt = 0, finalAt = 0, nextSpawnAt = 0;
+        long startedAt = 0, endedAt = 0, finalAt = 0, nextSpawnAt = 0, lastTrailAt = 0;
+        long blinkDelayMs = 0, smokeEndsAt = 0;
+        String tauntId, tauntKind, tauntBy, tauntByName;
+        long tauntAt = 0, tauntEndsAt = 0;
         String endReason = null;
         int initialRunners = 0, lastBlinkIdx = 0, nextEventId = 1, nextPowerId = 1;
         String sonarBy, sonarByName;
@@ -1311,6 +1513,7 @@ public class LocalGameServer {
         final List<CatchRec> catches = new ArrayList<>();
         final Map<String, String> selfies = new HashMap<>();
         final List<String> winnerIds = new ArrayList<>();
+        final Map<String, List<TrailPt>> trails = new HashMap<>();
         final List<Pickup> pickups = new ArrayList<>();
         final Map<String, Integer> carried = new HashMap<>();
         final List<Strike> strikes = new ArrayList<>();
