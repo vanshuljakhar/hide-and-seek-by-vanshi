@@ -222,17 +222,29 @@ class LocalSoloRoom {
     if (this.status !== "lobby" && !(forceInitial && isDefaultOrigin)) return;
     const oldCenter = { ...this.center };
     this.center = { lat: loc.lat, lng: loc.lng };
+    const shiftLat = this.center.lat - oldCenter.lat;
+    const shiftLng = this.center.lng - oldCenter.lng;
+    const now = Date.now();
     for (const p of this.players.values()) {
       if (this.status === "lobby") {
         p.loc = p.id === this.myId ? { ...this.center } : offsetMeters(this.center, (Math.random() - 0.5) * 28, (Math.random() - 0.5) * 28);
       } else if (p.id === this.myId) {
         p.loc = { ...this.center };
       } else if (p.loc) {
-        const dLat = p.loc.lat - oldCenter.lat;
-        const dLng = p.loc.lng - oldCenter.lng;
-        p.loc = { lat: this.center.lat + dLat, lng: this.center.lng + dLng };
+        p.loc = { lat: p.loc.lat + shiftLat, lng: p.loc.lng + shiftLng };
       }
       if (p.loc) p.lastSeen = { ...p.loc };
+      if (this.status === "running" && p.loc) {
+        this.trails[p.id] = [{ lat: p.loc.lat, lng: p.loc.lng, t: now, role: p.role }];
+      }
+    }
+    if (this.status === "running" && this.powers) {
+      for (const pk of this.powers.pickups || []) {
+        if (pk.loc) pk.loc = { lat: pk.loc.lat + shiftLat, lng: pk.loc.lng + shiftLng };
+      }
+      for (const dc of this.powers.decoys || []) {
+        if (dc.loc) dc.loc = { lat: dc.loc.lat + shiftLat, lng: dc.loc.lng + shiftLng };
+      }
     }
   }
 
@@ -247,7 +259,7 @@ class LocalSoloRoom {
     this.addEvent("system", `Pinned Play Zone (${this.settings.radius_m}m ring) on street map!`);
   }
 
-  start(rolePref = "random") {
+  start(rolePref = "random", keepMyLoc = null) {
     const t = Date.now();
     this.status = "running";
     this.startedAt = t;
@@ -288,6 +300,10 @@ class LocalSoloRoom {
     const sSet = new Set(seekers.map((s) => s.id));
     const huntAt = t + this.settings.headstart_s * 1000;
 
+    if (keepMyLoc && !this.customZone) {
+      this.center = { lat: keepMyLoc.lat, lng: keepMyLoc.lng };
+    }
+
     for (const p of all) {
       const isS = sSet.has(p.id);
       p.role = isS ? "seeker" : "runner";
@@ -302,9 +318,13 @@ class LocalSoloRoom {
       p.ghost = false;
       p.catches = 0;
       p.caught = false;
-      p.loc = isS
-        ? { ...this.center }
-        : offsetMeters(this.center, (Math.random() - 0.5) * this.settings.radius_m * 0.7, (Math.random() - 0.5) * this.settings.radius_m * 0.7);
+      if (p.id === this.myId && keepMyLoc && !this.customZone) {
+        p.loc = { lat: keepMyLoc.lat, lng: keepMyLoc.lng };
+      } else {
+        p.loc = isS
+          ? { ...this.center }
+          : offsetMeters(this.center, (Math.random() - 0.5) * this.settings.radius_m * 0.7, (Math.random() - 0.5) * this.settings.radius_m * 0.7);
+      }
       p.lastSeen = { ...p.loc };
       this.trails[p.id] = [{ lat: p.loc.lat, lng: p.loc.lng, t, role: p.role }];
     }
@@ -876,14 +896,20 @@ class LocalSoloRoom {
 export class GameClient {
   constructor(onUpdate) {
     this.onUpdate = onUpdate;
+    this.onCompass = null;
     this.mode = null;
     this.code = null;
     this.snap = null;
     this.sse = null;
+    this.sseRetryTimer = null;
+    this.sseFallbackTimer = null;
     this.solo = null;
     this.soloTimer = null;
     this.geoWatch = null;
+    this.geoHighAccuracy = true;
     this.lastGps = null;
+    this.lastLocSentAt = 0;
+    this.lastLocSent = null;
     this.gpsState = "idle"; // "idle" | "locking" | "locked" | "denied" | "error"
     this.gpsAccuracy = null;
     this.gpsError = "";
@@ -891,6 +917,17 @@ export class GameClient {
     this._compassHandler = null;
     this.manualMove = false;
     this.startCompass();
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && this.mode === "remote" && this.code) {
+          this._resyncRemote();
+          if (!this.sse || this.sse.readyState === 2) {
+            this._connectSse(this.code);
+          }
+        }
+      });
+    }
   }
 
   startCompass() {
@@ -906,9 +943,10 @@ export class GameClient {
       if (deg === null) return;
       this.compassHeading = (deg + 360) % 360;
       const now = Date.now();
-      if (now - lastEmit > 450 && this.snap?.status === "running") {
+      // GPU-only compass rotation callback — NEVER triggers full snap/map layer rebuild!
+      if (now - lastEmit >= 75 && this.onCompass) {
         lastEmit = now;
-        if (this.onUpdate) this.onUpdate(this.snap);
+        this.onCompass(this.compassHeading);
       }
     };
     window.addEventListener("deviceorientationabsolute", this._compassHandler, true);
@@ -934,14 +972,29 @@ export class GameClient {
 
   async _api(path, body = null) {
     const url = `${this._apiBase()}${path}`;
-    const res = await fetch(url, {
-      method: body ? "POST" : "GET",
-      headers: body ? { "Content-Type": "application/json" } : {},
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    return data;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch(url, {
+          method: body ? "POST" : "GET",
+          headers: body ? { "Content-Type": "application/json" } : {},
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 2500));
+          continue;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        return data;
+      } catch (err) {
+        if (attempt < 2 && (!err.message || err.message.includes("Failed to fetch") || err.message.includes("NetworkError"))) {
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error("Could not reach game server");
   }
 
   _onGpsFix(pos) {
@@ -963,19 +1016,42 @@ export class GameClient {
 
     if (this.code && !this.manualMove) {
       const inLobby = this.snap?.status === "lobby";
-      this.pushLocation(this.lastGps, pos.coords.heading || 0, inLobby);
+      this.pushLocation(this.lastGps, pos.coords.heading || 0, inLobby, false);
     }
   }
 
   _onGpsError(err) {
     if (err && err.code === 1) {
       this.gpsState = "denied";
-      this.gpsError = "Location permission denied — enable GPS in browser/phone settings";
-    } else {
+      this.gpsError = "Location permission denied — enable GPS in phone settings";
+      if (this.snap) this._emit(this.snap);
+      return;
+    }
+    // Auto-fallback from high-accuracy GPS to Wi-Fi/cell network location indoors!
+    if (this.geoHighAccuracy && this.geoWatch !== null) {
+      this.geoHighAccuracy = false;
+      this.stopGps();
+      this._watchWithAccuracy(false);
+      return;
+    }
+    if (this.gpsState !== "locked") {
       this.gpsState = "error";
       this.gpsError = "Waiting for GPS signal (step near a window or outdoors)";
+      if (this.snap) this._emit(this.snap);
     }
-    if (this.snap) this._emit(this.snap);
+  }
+
+  _watchWithAccuracy(highAcc) {
+    if (!navigator.geolocation) return;
+    try {
+      this.geoWatch = navigator.geolocation.watchPosition(
+        (pos) => this._onGpsFix(pos),
+        (err) => this._onGpsError(err),
+        { enableHighAccuracy: highAcc, maximumAge: highAcc ? 3000 : 15000, timeout: 15000 }
+      );
+    } catch {
+      this.gpsState = "error";
+    }
   }
 
   startGps() {
@@ -986,26 +1062,20 @@ export class GameClient {
     }
     if (this.geoWatch !== null) return;
     if (this.gpsState !== "locked") this.gpsState = "locking";
-    try {
-      this.geoWatch = navigator.geolocation.watchPosition(
-        (pos) => this._onGpsFix(pos),
-        (err) => this._onGpsError(err),
-        { enableHighAccuracy: true, maximumAge: 2500, timeout: 12000 }
-      );
-    } catch {
-      this.gpsState = "error";
-    }
+    this.geoHighAccuracy = true;
+    this._watchWithAccuracy(true);
   }
 
   retryGps() {
     this.stopGps();
     this.gpsState = "locking";
     this.manualMove = false;
+    this.geoHighAccuracy = true;
     this.startGps();
     if (this.snap) this._emit(this.snap);
   }
 
-  ensureGpsLock(timeoutMs = 2400) {
+  ensureGpsLock(timeoutMs = 2600) {
     this.startGps();
     if (this.lastGps || !navigator.geolocation) return Promise.resolve(this.lastGps);
     return new Promise((resolve) => {
@@ -1023,12 +1093,23 @@ export class GameClient {
             this._onGpsFix(pos);
             finish(this.lastGps);
           },
-          (err) => {
-            clearTimeout(timer);
-            this._onGpsError(err);
-            finish(this.lastGps);
+          () => {
+            // Try fast network/coarse fix before timing out!
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                clearTimeout(timer);
+                this._onGpsFix(pos);
+                finish(this.lastGps);
+              },
+              (err2) => {
+                clearTimeout(timer);
+                this._onGpsError(err2);
+                finish(this.lastGps);
+              },
+              { enableHighAccuracy: false, maximumAge: 20000, timeout: Math.max(1200, timeoutMs) }
+            );
           },
-          { enableHighAccuracy: true, maximumAge: 5000, timeout: timeoutMs }
+          { enableHighAccuracy: true, maximumAge: 6000, timeout: Math.min(2000, timeoutMs) }
         );
       } catch {
         clearTimeout(timer);
@@ -1046,7 +1127,7 @@ export class GameClient {
 
   async createRemoteLobby() {
     this.disconnect();
-    await this.ensureGpsLock(2200);
+    await this.ensureGpsLock(2400);
     const snap = await this._api("/api/rooms", this._profilePayload());
     this.mode = "remote";
     this.code = snap.code;
@@ -1058,7 +1139,7 @@ export class GameClient {
 
   async joinRemoteLobby(code) {
     this.disconnect();
-    await this.ensureGpsLock(2000);
+    await this.ensureGpsLock(2200);
     const clean = code.trim().toUpperCase();
     const snap = await this._api(`/api/rooms/${clean}/join`, this._profilePayload());
     this.mode = "remote";
@@ -1072,13 +1153,11 @@ export class GameClient {
   startSoloPractice(rolePref = "random") {
     this.disconnect();
     this.mode = "solo";
-    // Start Live GPS automatically so Solo spawns bots right around your REAL neighborhood!
-    // Users can either walk outside with live GPS OR tap the D-Pad / map for indoor testing.
     this.manualMove = false;
     const p = loadProfile();
     this.solo = new LocalSoloRoom(p, rolePref, this.lastGps || DEFAULT_ORIGIN);
     this.code = "SOLO";
-    this.startGps();
+    this.ensureGpsLock(2600);
     this._emit(this.solo.snapshot());
     this.soloTimer = setInterval(() => {
       if (!this.solo) return;
@@ -1088,15 +1167,53 @@ export class GameClient {
     return this.snap;
   }
 
-  _connectSse(code) {
-    if (this.sse) this.sse.close();
+  async _resyncRemote() {
+    if (this.mode !== "remote" || !this.code) return;
+    try {
+      const snap = await this._api(`/api/rooms/${this.code}?playerId=${encodeURIComponent(loadProfile().id)}`);
+      if (snap && snap.code) this._emit(snap);
+    } catch {}
+  }
+
+  _connectSse(code, backoffMs = 2000) {
+    if (this.sse) {
+      this.sse.close();
+      this.sse = null;
+    }
+    if (this.sseRetryTimer) {
+      clearTimeout(this.sseRetryTimer);
+      this.sseRetryTimer = null;
+    }
+    if (this.sseFallbackTimer) {
+      clearInterval(this.sseFallbackTimer);
+      this.sseFallbackTimer = null;
+    }
     const p = loadProfile();
-    this.sse = new EventSource(`${this._apiBase()}/api/rooms/${code}/stream?playerId=${encodeURIComponent(p.id)}`);
-    this.sse.onmessage = (ev) => {
+    const es = new EventSource(`${this._apiBase()}/api/rooms/${code}/stream?playerId=${encodeURIComponent(p.id)}`);
+    this.sse = es;
+    es.onmessage = (ev) => {
       try {
         this._emit(JSON.parse(ev.data));
       } catch {}
     };
+    es.onerror = () => {
+      if (this.mode !== "remote" || this.code !== code) return;
+      es.close();
+      if (this.sse === es) this.sse = null;
+      this.sseRetryTimer = setTimeout(() => {
+        if (this.mode === "remote" && this.code === code) {
+          this._resyncRemote();
+          this._connectSse(code, Math.min(10000, backoffMs * 1.6));
+        }
+      }, backoffMs);
+    };
+    // Safety net: if SSE isn't OPEN (e.g. mobile tower handoff), poll gently every 5s until reconnected
+    this.sseFallbackTimer = setInterval(() => {
+      if (this.mode !== "remote" || this.code !== code) return;
+      if (!this.sse || this.sse.readyState !== 1) {
+        this._resyncRemote();
+      }
+    }, 5000);
   }
 
   _emit(snap) {
@@ -1126,7 +1243,12 @@ export class GameClient {
   }
 
   async startRound(rolePreference = "random") {
-    if (this.mode === "solo") { this.solo.start(rolePreference); this._emit(this.solo.snapshot()); return; }
+    if (this.mode === "solo") {
+      const keepLoc = !this.manualMove && this.lastGps ? this.lastGps : null;
+      this.solo.start(rolePreference, keepLoc);
+      this._emit(this.solo.snapshot());
+      return;
+    }
     this._emit(await this._api(`/api/rooms/${this.code}/start`, { playerId: loadProfile().id, rolePreference }));
   }
 
@@ -1135,9 +1257,14 @@ export class GameClient {
     this._emit(await this._api(`/api/rooms/${this.code}/rematch`, { playerId: loadProfile().id }));
   }
 
-  async pushLocation(loc, heading = 0, recenter = false) {
+  async pushLocation(loc, heading = 0, recenter = false, force = true) {
     if (!loc || !this.code) return;
     if (this.mode === "solo") { this.solo.setMyLocation(loc); this._emit(this.solo.snapshot()); return; }
+    const now = Date.now();
+    const moved = this.lastLocSent ? distanceMeters(this.lastLocSent, loc) : Infinity;
+    if (!force && !recenter && now - this.lastLocSentAt < 1400 && moved < 4) return;
+    this.lastLocSentAt = now;
+    this.lastLocSent = { lat: loc.lat, lng: loc.lng };
     await this._api(`/api/rooms/${this.code}/loc`, {
       playerId: loadProfile().id,
       lat: loc.lat,
@@ -1212,6 +1339,8 @@ export class GameClient {
 
   disconnect() {
     if (this.sse) { this.sse.close(); this.sse = null; }
+    if (this.sseRetryTimer) { clearTimeout(this.sseRetryTimer); this.sseRetryTimer = null; }
+    if (this.sseFallbackTimer) { clearInterval(this.sseFallbackTimer); this.sseFallbackTimer = null; }
     if (this.soloTimer) { clearInterval(this.soloTimer); this.soloTimer = null; }
     this.solo = null;
     this.mode = null;

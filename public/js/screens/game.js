@@ -43,6 +43,11 @@ export class GameScreenController {
     this.nearbyRunners = [];
     this.holdMoveTimer = null;
     this.tickTimer = null;
+    this.activeCamCleanup = null;
+    this.activeModalCleanup = null;
+    this.lastClaimId = null;
+    this.showedTapHint = false;
+    this.lastCenterTapAt = 0;
     this.els = {};
     this._mount();
   }
@@ -52,15 +57,15 @@ export class GameScreenController {
     this.root.innerHTML = `
       <main class="game-screen" id="gs-root">
         <div class="map-layer" id="gs-map"></div>
-        <div id="h-smoke-veil" style="display:none;position:absolute;inset:0;z-index:12;pointer-events:none;background:radial-gradient(circle at 50% 45%, rgba(118,98,168,0.62), rgba(20,18,32,0.86));backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);place-items:center;text-align:center">
-          <div style="padding:14px 20px;border-radius:16px;background:rgba(10,14,20,0.88);border:2px solid var(--violet)">
-            <div style="font:900 1.6rem/1 var(--display);color:#d8a8ff;letter-spacing:.06em">💨 SMOKE BOMB ACTIVE!</div>
+        <div id="h-smoke-veil" style="display:none;position:absolute;inset:0;z-index:8;pointer-events:none;background:radial-gradient(circle at 50% 45%, rgba(118,98,168,0.58), rgba(14,12,24,0.82));backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);place-items:center;text-align:center">
+          <div style="padding:14px 20px;border-radius:18px;background:var(--glass-strong);border:1.5px solid var(--violet);box-shadow:var(--shadow-float)">
+            <div style="font:900 1.45rem/1 var(--display);color:var(--violet);letter-spacing:.06em">💨 SMOKE BOMB ACTIVE!</div>
             <div class="small muted" id="h-smoke-sec" style="margin-top:4px">Radar jammed for 8s…</div>
           </div>
         </div>
-        <div style="position:absolute;top:calc(var(--hud-top) + 64px);left:12px;z-index:25;display:flex;gap:6px;flex-wrap:wrap;pointer-events:auto">
-          <button type="button" class="map-mode-pill" id="gs-map-toggle" style="position:static">🗺️ Street Map</button>
-          <button type="button" class="map-mode-pill" id="gs-gps-pill" style="position:static;border-color:var(--lime);color:var(--lime)">🛰️ Live GPS</button>
+        <div class="map-pills-bar">
+          <button type="button" class="map-mode-pill" id="gs-map-toggle" style="position:static">🗺️ Streets</button>
+          <button type="button" class="map-mode-pill" id="gs-gps-pill" style="position:static;border-color:var(--lime);color:var(--lime)">🛰️ GPS</button>
         </div>
 
         <div class="hud" id="gs-hud">
@@ -85,7 +90,7 @@ export class GameScreenController {
           </div>
 
           <div class="zone-return" id="h-zret" style="display:none">
-            <span id="h-zret-arr" style="display:inline-block;font-size:1.7rem">⬆</span>
+            <span id="h-zret-arr" style="display:inline-block;font-size:1.7rem;transition:transform 0.14s linear">⬆</span>
             <div>
               <b id="h-zret-txt">GET BACK INSIDE!</b>
               <small>HP draining outside the safe ring</small>
@@ -135,7 +140,7 @@ export class GameScreenController {
 
           <div class="hud-controls">
             <button type="button" class="hud-btn" id="h-taunt" title="Blast Audio Taunt">📣</button>
-            <button type="button" class="hud-btn" id="h-center" title="Recenter map">◎</button>
+            <button type="button" class="hud-btn" id="h-center" title="Recenter (double-tap to fit zone)">◎</button>
             <button type="button" class="hud-btn" id="h-feed" title="Feed & Quick Signals">
               💬<span class="hud-count" id="h-unread" style="display:none">0</span>
             </button>
@@ -192,13 +197,24 @@ export class GameScreenController {
       preferTactical: profile.prefs.mapMode === "tactical",
       getGpsAccuracy: () => (this.app.client.gpsState === "locked" ? this.app.client.gpsAccuracy : null),
       getCompassHeading: () => this.app.client.compassHeading,
+      onTileOffline: () => {
+        this.app.toast("Offline tiles? Tap 🗺️ Streets to switch to Offline Radar!", "warn");
+      },
       onTapMove: (loc) => {
         if (this.app.client.manualMove) {
           this.app.client.pushLocation(loc);
+        } else if (this.app.client.mode === "solo" && !this.showedTapHint) {
+          this.showedTapHint = true;
+          this.app.toast("Tip: Tap 🛰️ GPS pill at top to toggle Indoor D-Pad / tap-to-walk");
         }
       },
       onTapPickup: (pickupId) => this._handlePickupTap(pickupId),
     });
+
+    // Part 2: Rotate compass cone directly without rebuilding map layers or markers!
+    this.app.client.onCompass = (deg) => {
+      this.mapView?.updateCompassHeading(deg);
+    };
 
     this._syncToggleLabel();
     this.els.mapToggle?.addEventListener("click", () => {
@@ -245,7 +261,18 @@ export class GameScreenController {
       btn.addEventListener("pointerleave", stopHold);
     });
     q("#h-dpad-c")?.addEventListener("click", () => this.mapView?.recenter());
-    q("#h-center")?.addEventListener("click", () => { playTap(); this.mapView?.recenter(); });
+    q("#h-center")?.addEventListener("click", () => {
+      playTap();
+      const now = Date.now();
+      if (now - this.lastCenterTapAt < 380) {
+        this.lastCenterTapAt = 0;
+        this.mapView?.fitZone();
+        this.app.toast("🗺️ Fitted full Safe Zone");
+      } else {
+        this.lastCenterTapAt = now;
+        this.mapView?.recenter();
+      }
+    });
     q("#h-taunt")?.addEventListener("click", () => { playTap(); this._openTauntSheet(); });
 
     this.els.sonar?.addEventListener("click", async () => {
@@ -299,30 +326,30 @@ export class GameScreenController {
     if (this.els.mapToggle && this.mapView) {
       this.els.mapToggle.textContent =
         this.mapView.mode === "leaflet-streets"
-          ? "🗺️ Street Map"
+          ? "🗺️ Streets"
           : this.mapView.mode === "leaflet-sat"
-          ? "🛰️ Satellite"
+          ? "🛰️ Sat"
           : this.mapView.mode === "leaflet-dark"
-          ? "🌙 Dark Streets"
-          : "📡 Offline Radar";
+          ? "🌙 Dark"
+          : "📡 Radar";
     }
     if (this.els.gpsPill) {
       const c = this.app.client;
       if (c.manualMove) {
-        this.els.gpsPill.textContent = "🎮 D-Pad Walk (Tap for GPS)";
+        this.els.gpsPill.textContent = "🎮 D-Pad";
         this.els.gpsPill.style.borderColor = "var(--cyan)";
         this.els.gpsPill.style.color = "var(--cyan)";
       } else if (c.gpsState === "locked") {
         const acc = c.gpsAccuracy ? ` ±${c.gpsAccuracy}m` : "";
-        this.els.gpsPill.textContent = c.mode === "solo" ? `🛰️ Live GPS${acc} · Tap for D-Pad` : `🛰️ Live GPS${acc}`;
+        this.els.gpsPill.textContent = `🛰️ GPS${acc}`;
         this.els.gpsPill.style.borderColor = "var(--lime)";
         this.els.gpsPill.style.color = "var(--lime)";
       } else if (c.gpsState === "denied" || c.gpsState === "error") {
-        this.els.gpsPill.textContent = "📍 Tap to Enable GPS";
+        this.els.gpsPill.textContent = "📍 Enable GPS";
         this.els.gpsPill.style.borderColor = "var(--coral)";
         this.els.gpsPill.style.color = "var(--coral)";
       } else {
-        this.els.gpsPill.textContent = "⏳ Locking GPS…";
+        this.els.gpsPill.textContent = "⏳ GPS…";
         this.els.gpsPill.style.borderColor = "var(--amber)";
         this.els.gpsPill.style.color = "var(--amber)";
       }
@@ -367,6 +394,9 @@ export class GameScreenController {
         this.unreadEvents += snap.events.length - this.lastEventCount;
       }
       this.lastEventCount = snap.events.length;
+      if (this.activeSheet === "feed") {
+        this._refreshFeedIfOpen(snap);
+      }
     }
 
     this._updateHud(snap);
@@ -450,8 +480,8 @@ export class GameScreenController {
       if (smokeLeft > 0 && e.smokeSec) e.smokeSec.textContent = `Runners popped Smoke Bomb — radar jammed (${smokeLeft}s)!`;
     }
 
-    e.role.classList.toggle("is-seeker", isSeeker);
-    e.roleTxt.textContent = me.ghost ? "OUT" : isSeeker ? "SEEKER" : cloakedLeft ? `👻 ${cloakedLeft}s` : "RUNNER";
+    e.role.classList.toggle("is-seeker", isSeeker && !me.ghost);
+    e.roleTxt.textContent = me.ghost ? "👻 SPECTATING" : isSeeker ? "SEEKER" : cloakedLeft ? `👻 ${cloakedLeft}s` : "RUNNER";
 
     e.clock.textContent = fmtClock(inHeadstart ? snap.huntAt - now : (snap.endsAt || now) - now);
     e.clockSub.textContent = inHeadstart ? "HEAD START" : `${runners.length} RUNNER${runners.length === 1 ? "" : "S"} LEFT`;
@@ -465,9 +495,16 @@ export class GameScreenController {
     e.blinkPill.classList.toggle("is-live", blinkActive);
     e.blinkPill.textContent = blinkActive ? `LIVE ${blinkSecs}s` : `${blinkSecs}s`;
 
-    let statusText = isSeeker ? "Hunt the runners!" : "Stay hidden & move between blinks!";
-    let statusTone = isSeeker ? "hunt" : "go";
-    if (inHeadstart) {
+    let statusText = me.ghost
+      ? "👻 Ghost Spectator — Watching all live players!"
+      : isSeeker
+      ? "Hunt the runners!"
+      : "Stay hidden & move between blinks!";
+    let statusTone = me.ghost ? "blink" : isSeeker ? "hunt" : "go";
+    if (me.ghost) {
+      statusText = "👻 Ghost Spectator — Watching all live players!";
+      statusTone = "blink";
+    } else if (inHeadstart) {
       statusText = isSeeker ? "Head start — wait for countdown!" : "RUN! Find a hiding spot fast!";
       statusTone = isSeeker ? "blink" : "go";
     } else if (snap.finalAt) {
@@ -509,7 +546,8 @@ export class GameScreenController {
     if (outsideZone) {
       e.zret.style.display = "";
       const distOut = Math.round(distanceMeters(me.loc, snap.circle.center) - snap.circle.radius);
-      const deg = Math.round(bearingDeg(me.loc, snap.circle.center));
+      const heading = this.app.client.compassHeading || 0;
+      const deg = Math.round((bearingDeg(me.loc, snap.circle.center) - heading + 360) % 360);
       e.zretArr.style.transform = `rotate(${deg}deg)`;
       e.zretTxt.textContent = `GET BACK INSIDE! (${distOut}m)`;
     } else {
@@ -530,8 +568,8 @@ export class GameScreenController {
 
     e.badge.className = `hud-badge${isSeeker ? " is-seeker" : me.health < 40 ? " is-low" : ""}`;
     e.badge.style.setProperty("--p", `${Math.round(me.health)}%`);
-    e.badgeVal.textContent = String(isSeeker ? runners.length : Math.round(me.health));
-    e.badgeLbl.textContent = isSeeker ? "LEFT" : "HP";
+    e.badgeVal.textContent = String(isSeeker || me.ghost ? runners.length : Math.round(me.health));
+    e.badgeLbl.textContent = isSeeker || me.ghost ? "LEFT" : "HP";
 
     const catchRange = snap.settings?.catch_max_m || 35;
     this.nearbyRunners =
@@ -590,7 +628,7 @@ export class GameScreenController {
           <div class="sheet-modal radar-card" role="dialog">
             <div class="row between" style="width:100%">
               <h2 style="color:var(--coral)">TACTICAL RADAR</h2>
-              <span style="padding:4px 10px;border-radius:99px;border:2px solid var(--coral);font-weight:800">${timeLeft}s</span>
+              <span id="rd-timer" style="padding:4px 10px;border-radius:99px;border:2px solid var(--coral);font-weight:800">${timeLeft}s</span>
             </div>
             <p class="small muted">Lock onto a runner and fire! Deals -35 HP &amp; reveals their position.</p>
             <div class="radar-scope">
@@ -624,7 +662,19 @@ export class GameScreenController {
       `;
       modalRoot.querySelector("#rd-cancel")?.addEventListener("click", close);
       modalRoot.querySelectorAll("[data-rtarget]").forEach((b) =>
-        b.addEventListener("click", () => { playTap(); pickedId = b.dataset.rtarget; draw(); })
+        b.addEventListener("click", () => {
+          playTap();
+          pickedId = b.dataset.rtarget;
+          modalRoot.querySelectorAll("[data-rtarget]").forEach((el) => {
+            const on = el.dataset.rtarget === pickedId;
+            el.classList.toggle("is-picked", on);
+            const r = runners.find((x) => x.id === el.dataset.rtarget);
+            const sp = el.querySelector("span");
+            if (sp && r) sp.textContent = `${on ? "🎯 " : ""}${r.name}`;
+          });
+          const fireBtn = modalRoot.querySelector("#rd-fire");
+          if (fireBtn) fireBtn.disabled = !pickedId;
+        })
       );
       modalRoot.querySelector("#rd-fire")?.addEventListener("click", async () => {
         if (!pickedId) return;
@@ -637,10 +687,19 @@ export class GameScreenController {
 
     const iv = setInterval(() => {
       timeLeft -= 1;
-      if (timeLeft <= 0) close();
-      else draw();
+      if (timeLeft <= 0) {
+        close();
+      } else {
+        const tm = modalRoot.querySelector("#rd-timer");
+        if (tm) tm.textContent = `${timeLeft}s`;
+      }
     }, 1000);
-    const close = () => { clearInterval(iv); modalRoot.innerHTML = ""; };
+    const close = () => {
+      clearInterval(iv);
+      if (this.activeModalCleanup === close) this.activeModalCleanup = null;
+      modalRoot.innerHTML = "";
+    };
+    this.activeModalCleanup = close;
     draw();
   }
 
@@ -651,7 +710,14 @@ export class GameScreenController {
     let selectedId = nearbyRunners[0]?.id || "";
     const caseNo = `VNS-${String((snap.catches?.length || 0) + 1).padStart(3, "0")}`;
 
-    const stopCam = () => { if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; } };
+    const stopCam = () => {
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+        stream = null;
+      }
+      if (this.activeCamCleanup === stopCam) this.activeCamCleanup = null;
+    };
+    this.activeCamCleanup = stopCam;
 
     const isLiveMulti = this.app.client.mode !== "solo";
     const renderLive = () => {
@@ -678,6 +744,10 @@ export class GameScreenController {
         navigator.mediaDevices
           .getUserMedia({ video: { facingMode: "environment" }, audio: false })
           .then((s) => {
+            if (!document.getElementById("cam-video")) {
+              s.getTracks().forEach((t) => t.stop());
+              return;
+            }
             stream = s;
             if (video) video.srcObject = s;
             // Cheat-proof live multiplayer: hide Quick Snap once real camera stream is active
@@ -777,7 +847,11 @@ export class GameScreenController {
   _syncClaimOverlay(snap) {
     const myPending = (snap.claims || []).find((c) => c.runnerId === snap.me?.id);
     const existing = document.getElementById("claim-overlay-el");
-    if (!myPending) { if (existing) existing.remove(); return; }
+    if (!myPending) {
+      if (existing) existing.remove();
+      this.lastClaimId = null;
+      return;
+    }
     const leftMs = Math.max(0, myPending.expiresAt - Date.now());
     const pct = Math.min(100, (leftMs / 10000) * 100);
     const canDispute = (snap.me?.disputesLeft || 0) > 0;
@@ -786,6 +860,10 @@ export class GameScreenController {
       : "";
 
     if (!existing) {
+      if (this.lastClaimId !== myPending.id) {
+        this.lastClaimId = myPending.id;
+        playSonar();
+      }
       const wrap = document.createElement("div");
       wrap.id = "claim-overlay-el";
       wrap.className = "claim-backdrop";
@@ -812,92 +890,107 @@ export class GameScreenController {
     }
   }
 
+  _buildFeedItemsHtml(cur) {
+    const items = [...(cur.events || [])].reverse();
+    return items
+      .map((ev) => {
+        const t = new Date(ev.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        if (ev.kind === "clue" && ev.cluePhoto) {
+          const viewed = this.openedClues.has(ev.clueId);
+          return `<div class="feed-item k-clue"><time>${t}</time><b>${escapeHtml(ev.senderName || "Player")}</b> sent a 1-time Clue Photo:<div style="margin-top:6px"><button type="button" class="chip${viewed ? "" : " on"}" data-clue="${ev.clueId}" ${viewed ? "disabled" : ""}>${viewed ? "✓ Clue Viewed" : "👁 Tap to View Clue (1x)"}</button></div></div>`;
+        }
+        return `<div class="feed-item k-${ev.kind}"><time>${t}</time>${ev.kind === "chat" ? `<b>${escapeHtml(ev.senderName)}:</b> ` : ""}${escapeHtml(ev.message)}</div>`;
+      })
+      .join("");
+  }
+
+  _wireFeedClueButtons(listEl, cur) {
+    const items = [...(cur.events || [])].reverse();
+    listEl.querySelectorAll("[data-clue]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const ev = items.find((x) => x.clueId === btn.dataset.clue);
+        if (!ev) return;
+        this.openedClues.add(ev.clueId);
+        this._showOneTimeClue(ev.cluePhoto, () => this._refreshFeedIfOpen(this.lastSnap || cur));
+      })
+    );
+  }
+
+  _refreshFeedIfOpen(snap) {
+    const listEl = document.querySelector("#modal-root .feed-list");
+    if (!listEl || !snap) return;
+    listEl.innerHTML = this._buildFeedItemsHtml(snap);
+    this._wireFeedClueButtons(listEl, snap);
+  }
+
   _openFeedSheet(snap) {
     const modalRoot = document.getElementById("modal-root");
-    const render = (cur) => {
-      const items = [...(cur.events || [])].reverse();
-      modalRoot.innerHTML = `
-        <div class="sheet-modal-backdrop" id="fd-back">
-          <div class="sheet-modal" role="dialog">
-            <div class="sheet-grip"></div>
-            <div class="sheet-head"><h2>FEED, SIGNALS &amp; TAUNTS</h2><button type="button" class="sheet-close" id="fd-close">✕</button></div>
-            <div class="row wrap" style="gap:6px;margin-bottom:6px">
-              ${AUDIO_TAUNTS.map((t) => `<button type="button" class="chip" data-ftaunt="${t.id}" style="min-height:34px;font-size:.78rem;padding:4px 10px;border-color:${t.color};color:${t.color}">${t.icon} ${t.label}</button>`).join("")}
-            </div>
-            <div class="row wrap" style="gap:6px;margin-bottom:8px">
-              ${QUICK_SIGNALS.map((sig) => `<button type="button" class="chip" data-qsig="${escapeAttr(sig)}" style="min-height:34px;font-size:.78rem;padding:4px 10px">${escapeHtml(sig)}</button>`).join("")}
-            </div>
-            <div class="sheet-scroll feed-list">
-              ${items
-                .map((ev) => {
-                  const t = new Date(ev.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-                  if (ev.kind === "clue" && ev.cluePhoto) {
-                    const viewed = this.openedClues.has(ev.clueId);
-                    return `<div class="feed-item k-clue"><time>${t}</time><b>${escapeHtml(ev.senderName || "Player")}</b> sent a 1-time Clue Photo:<div style="margin-top:6px"><button type="button" class="chip${viewed ? "" : " on"}" data-clue="${ev.clueId}" ${viewed ? "disabled" : ""}>${viewed ? "✓ Clue Viewed" : "👁 Tap to View Clue (1x)"}</button></div></div>`;
-                  }
-                  return `<div class="feed-item k-${ev.kind}"><time>${t}</time>${ev.kind === "chat" ? `<b>${escapeHtml(ev.senderName)}:</b> ` : ""}${escapeHtml(ev.message)}</div>`;
-                })
-                .join("")}
-            </div>
-            <div class="sheet-footer">
-              <form id="fd-form" class="row" style="gap:8px">
-                <input id="fd-input" type="text" maxlength="200" placeholder="Message your round crew…" style="min-height:46px" />
-                <label class="ghost-btn" style="display:grid;place-items:center;cursor:pointer;flex:none;padding:0 12px" title="Send 1-time Clue Photo">📷<input type="file" accept="image/*" capture="environment" id="fd-clue-file" style="display:none" /></label>
-                <button type="submit" class="cta" style="width:auto;min-height:46px;margin:0;padding:0 16px;font-size:1.1rem">SEND</button>
-              </form>
-            </div>
+    modalRoot.innerHTML = `
+      <div class="sheet-modal-backdrop" id="fd-back">
+        <div class="sheet-modal" role="dialog">
+          <div class="sheet-grip"></div>
+          <div class="sheet-head"><h2>FEED, SIGNALS &amp; TAUNTS</h2><button type="button" class="sheet-close" id="fd-close">✕</button></div>
+          <div class="row wrap" style="gap:6px;margin-bottom:6px">
+            ${AUDIO_TAUNTS.map((t) => `<button type="button" class="chip" data-ftaunt="${t.id}" style="min-height:34px;font-size:.78rem;padding:4px 10px;border-color:${t.color};color:${t.color}">${t.icon} ${t.label}</button>`).join("")}
+          </div>
+          <div class="row wrap" style="gap:6px;margin-bottom:8px">
+            ${QUICK_SIGNALS.map((sig) => `<button type="button" class="chip" data-qsig="${escapeAttr(sig)}" style="min-height:34px;font-size:.78rem;padding:4px 10px">${escapeHtml(sig)}</button>`).join("")}
+          </div>
+          <div class="sheet-scroll feed-list">${this._buildFeedItemsHtml(snap)}</div>
+          <div class="sheet-footer">
+            <form id="fd-form" class="row" style="gap:8px">
+              <input id="fd-input" type="text" maxlength="200" placeholder="Message your round crew…" style="min-height:46px" />
+              <label class="ghost-btn" style="display:grid;place-items:center;cursor:pointer;flex:none;padding:0 12px" title="Send 1-time Clue Photo">📷<input type="file" accept="image/*" capture="environment" id="fd-clue-file" style="display:none" /></label>
+              <button type="submit" class="cta" style="width:auto;min-height:46px;margin:0;padding:0 16px;font-size:1.1rem">SEND</button>
+            </form>
           </div>
         </div>
-      `;
+      </div>
+    `;
 
-      const close = () => { this.activeSheet = null; modalRoot.innerHTML = ""; };
-      modalRoot.querySelector("#fd-close")?.addEventListener("click", close);
-      modalRoot.querySelector("#fd-back")?.addEventListener("click", (e) => { if (e.target.id === "fd-back") close(); });
+    const listEl = modalRoot.querySelector(".feed-list");
+    if (listEl) this._wireFeedClueButtons(listEl, snap);
 
-      modalRoot.querySelectorAll("[data-ftaunt]").forEach((btn) =>
-        btn.addEventListener("click", async () => {
-          playTaunt(btn.dataset.ftaunt);
-          await this.app.client.sendTaunt(btn.dataset.ftaunt);
-          render(this.lastSnap);
-        })
-      );
+    const close = () => { this.activeSheet = null; modalRoot.innerHTML = ""; };
+    modalRoot.querySelector("#fd-close")?.addEventListener("click", close);
+    modalRoot.querySelector("#fd-back")?.addEventListener("click", (e) => { if (e.target.id === "fd-back") close(); });
 
-      modalRoot.querySelectorAll("[data-qsig]").forEach((btn) =>
-        btn.addEventListener("click", async () => {
-          playTap();
-          await this.app.client.sendChat(btn.dataset.qsig);
-          render(this.lastSnap);
-        })
-      );
+    modalRoot.querySelectorAll("[data-ftaunt]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        playTaunt(btn.dataset.ftaunt);
+        await this.app.client.sendTaunt(btn.dataset.ftaunt);
+        this._refreshFeedIfOpen(this.lastSnap);
+      })
+    );
 
-      modalRoot.querySelector("#fd-form")?.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const input = modalRoot.querySelector("#fd-input");
-        const txt = input.value.trim();
-        if (!txt) return;
-        input.value = "";
-        await this.app.client.sendChat(txt);
-        render(this.lastSnap);
-      });
+    modalRoot.querySelectorAll("[data-qsig]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        playTap();
+        await this.app.client.sendChat(btn.dataset.qsig);
+        this._refreshFeedIfOpen(this.lastSnap);
+      })
+    );
 
-      modalRoot.querySelector("#fd-clue-file")?.addEventListener("change", (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = async () => { await this.app.client.sendChat("Sent a 1-time Clue Photo", reader.result); render(this.lastSnap); };
-        reader.readAsDataURL(file);
-      });
+    modalRoot.querySelector("#fd-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = modalRoot.querySelector("#fd-input");
+      const txt = input.value.trim();
+      if (!txt) return;
+      input.value = "";
+      await this.app.client.sendChat(txt);
+      this._refreshFeedIfOpen(this.lastSnap);
+    });
 
-      modalRoot.querySelectorAll("[data-clue]").forEach((btn) =>
-        btn.addEventListener("click", () => {
-          const ev = items.find((x) => x.clueId === btn.dataset.clue);
-          if (!ev) return;
-          this.openedClues.add(ev.clueId);
-          this._showOneTimeClue(ev.cluePhoto, () => render(this.lastSnap));
-        })
-      );
-    };
-    render(snap);
+    modalRoot.querySelector("#fd-clue-file")?.addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        await this.app.client.sendChat("Sent a 1-time Clue Photo", reader.result);
+        this._refreshFeedIfOpen(this.lastSnap);
+      };
+      reader.readAsDataURL(file);
+    });
   }
 
   _showOneTimeClue(src, onDone) {
@@ -918,7 +1011,7 @@ export class GameScreenController {
           <div class="sheet-scroll">
             ${snap.players
               .map(
-                (p) => `<div class="prof-card" style="padding:10px">${renderOddballSvg(p.avatar, { size: 42, mood: p.role === "seeker" ? "seeker" : "runner" })}<div style="flex:1"><strong style="font:800 1.2rem var(--display);text-transform:uppercase">${escapeHtml(p.name)}${p.id === snap.me?.id ? " (YOU)" : ""}</strong><div class="small muted">${p.ghost ? "Eliminated" : p.role === "seeker" ? `Seeker · ${p.catches} catches` : `Runner · ${Math.round(p.health)} HP`}</div></div><span class="shop-tag" style="background:${p.role === "seeker" ? "#3a1b1b" : "#24331a"};color:${p.role === "seeker" ? "var(--coral)" : "var(--lime)"}">${p.role.toUpperCase()}</span></div>`
+                (p) => `<div class="prof-card" style="padding:10px">${renderOddballSvg(p.avatar, { size: 42, mood: p.role === "seeker" ? "seeker" : "runner" })}<div style="flex:1"><strong style="font:800 1.2rem var(--display);text-transform:uppercase">${escapeHtml(p.name)}${p.id === snap.me?.id ? " (YOU)" : ""}</strong><div class="small muted">${p.ghost ? "Ghost Spectator" : p.role === "seeker" ? `Seeker · ${p.catches} catches` : `Runner · ${Math.round(p.health)} HP`}</div></div><span class="shop-tag" style="background:${p.role === "seeker" ? "#3a1b1b" : "#24331a"};color:${p.role === "seeker" ? "var(--coral)" : "var(--lime)"}">${p.ghost ? "GHOST" : p.role.toUpperCase()}</span></div>`
               )
               .join("")}
           </div>
@@ -935,9 +1028,14 @@ export class GameScreenController {
   destroy() {
     clearInterval(this.tickTimer);
     if (this.holdMoveTimer) clearInterval(this.holdMoveTimer);
+    if (this.app?.client) this.app.client.onCompass = null;
+    if (this.activeCamCleanup) this.activeCamCleanup();
+    if (this.activeModalCleanup) this.activeModalCleanup();
     if (this.mapView) this.mapView.destroy();
     const clm = document.getElementById("claim-overlay-el");
     if (clm) clm.remove();
+    const modalRoot = document.getElementById("modal-root");
+    if (modalRoot) modalRoot.innerHTML = "";
   }
 }
 

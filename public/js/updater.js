@@ -1,10 +1,10 @@
-// Hide and Seek by Vanshi — Live Version Checker & Native Android Auto-Updater (v4.1)
+// Hide and Seek by Vanshi — Live Version Checker & Native Android Auto-Updater (v5.0)
 
 import { loadProfile, updateProfile } from "./storage.js";
 import { playTap, playUnlock } from "./audio.js";
 
-export const CLIENT_VERSION_CODE = 8;
-export const CLIENT_VERSION_NAME = "4.1.1";
+export const CLIENT_VERSION_CODE = 9;
+export const CLIENT_VERSION_NAME = "5.0.0";
 const PERMANENT_SERVER_URL = "https://hide-and-seek-by-vanshi.onrender.com";
 
 const state = {

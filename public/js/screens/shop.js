@@ -17,7 +17,10 @@ import { burstConfetti, playTap, playUnlock } from "../audio.js";
 let activeSubTab = "frames"; // "frames" | "moves" | "missions"
 
 export function renderShopScreen(root, app) {
+  let firstDraw = true;
   const draw = () => {
+    const prevY = firstDraw ? 0 : window.scrollY;
+    firstDraw = false;
     const profile = loadProfile();
     const canClaim = canClaimDailyBonus();
     const readyMissions = DAILY_MISSIONS.filter(
@@ -56,9 +59,9 @@ export function renderShopScreen(root, app) {
       </main>
     `;
 
-    root.querySelector("#st-frames")?.addEventListener("click", () => { playTap(); activeSubTab = "frames"; draw(); });
-    root.querySelector("#st-moves")?.addEventListener("click", () => { playTap(); activeSubTab = "moves"; draw(); });
-    root.querySelector("#st-missions")?.addEventListener("click", () => { playTap(); activeSubTab = "missions"; draw(); });
+    root.querySelector("#st-frames")?.addEventListener("click", () => { playTap(); activeSubTab = "frames"; firstDraw = true; draw(); });
+    root.querySelector("#st-moves")?.addEventListener("click", () => { playTap(); activeSubTab = "moves"; firstDraw = true; draw(); });
+    root.querySelector("#st-missions")?.addEventListener("click", () => { playTap(); activeSubTab = "missions"; firstDraw = true; draw(); });
 
     root.querySelector("#shop-claim-btn")?.addEventListener("click", () => {
       if (claimDailyBonus()) {
@@ -73,6 +76,8 @@ export function renderShopScreen(root, app) {
     if (activeSubTab === "moves") renderBustMoves(listEl, profile, app, draw);
     else if (activeSubTab === "missions") renderMissions(listEl, profile, app, draw);
     else renderFrames(listEl, profile, app, draw);
+
+    if (prevY > 0) window.scrollTo(0, prevY);
   };
 
   draw();
@@ -221,15 +226,25 @@ function renderFrames(listEl, profile, app, redraw) {
     `;
   }).join("");
 
-  listEl.querySelectorAll("[data-mini-frame]").forEach((cv) => {
-    drawMugshotCard(cv, {
-      frameId: cv.dataset.miniFrame,
-      name: profile.name || "VANSHI",
-      subtitle: "Preview",
-      stamp: "BUSTED",
-      t: 0.7,
-    });
-  });
+  // Part 30: Render 20 mini canvases in staggered batches of 5 per frame for 60fps opening!
+  const canvases = [...listEl.querySelectorAll("[data-mini-frame]")];
+  let idx = 0;
+  const paintBatch = () => {
+    if (!listEl.isConnected) return;
+    const end = Math.min(canvases.length, idx + 5);
+    for (; idx < end; idx++) {
+      const cv = canvases[idx];
+      drawMugshotCard(cv, {
+        frameId: cv.dataset.miniFrame,
+        name: profile.name || "VANSHI",
+        subtitle: "Preview",
+        stamp: "BUSTED",
+        t: 0.7,
+      });
+    }
+    if (idx < canvases.length) requestAnimationFrame(paintBatch);
+  };
+  paintBatch();
 
   listEl.querySelectorAll("[data-preview-frame]").forEach((btn) =>
     btn.addEventListener("click", () => {

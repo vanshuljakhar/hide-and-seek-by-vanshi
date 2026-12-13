@@ -1457,15 +1457,15 @@ class VanshiHandler(BaseHTTPRequestHandler):
         return {
             "ok": True,
             "app": "Hide and Seek by Vanshi",
-            "versionCode": 8,
-            "versionName": "4.1.1",
+            "versionCode": 9,
+            "versionName": "5.0.0",
             "apkUrl": "/HideAndSeekByVanshi.apk",
             "apkSize": apk_size,
             "notes": [
-                "Smart 60s cold-start auto-wake & retry for 24/7 update checks",
-                "Cache-busting instant UI refresh across web & Android",
-                "Auto-Update toggle + 1-tap native Android APK installer",
-                "Apple Music Liquid Glass · Matte Black AMOLED & Apple Light UI",
+                "Live Map Overhaul: zero-flicker pooled markers, local bundled Leaflet, 60fps compass & instant tile load",
+                "Smart Follow-Me camera, Seeker catch-range ring, Danger Zone out-of-bounds mask & offline radar alert",
+                "SSE auto-reconnect on mobile tower switches + indoor coarse-GPS fallback",
+                "40-Part Full-App Audit: smoother sliders, scroll preservation, 60fps Route Replay & WebView fixes",
             ],
             "releasedAt": "2026-12-13",
         }
@@ -1482,8 +1482,10 @@ class VanshiHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         ctype, _ = mimetypes.guess_type(str(target))
-        if not ctype:
-            ctype = "application/vnd.android.package-archive" if target.suffix.lower() == ".apk" else "application/octet-stream"
+        if target.suffix.lower() == ".apk":
+            ctype = "application/vnd.android.package-archive"
+        elif not ctype:
+            ctype = "application/octet-stream"
         self.send_response(HTTPStatus.OK)
         self._send_cors()
         self.send_header("Content-Type", ctype)
@@ -1497,7 +1499,7 @@ class VanshiHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/health":
-            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "version": "4.1.1", "versionCode": 8, "rooms": len(HUB.rooms)})
+            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "version": "5.0.0", "versionCode": 9, "rooms": len(HUB.rooms)})
             return
 
         if path == "/api/version":
@@ -1541,7 +1543,9 @@ class VanshiHandler(BaseHTTPRequestHandler):
             else:
                 raw_data = target.read_bytes()
                 ctype, _ = mimetypes.guess_type(key)
-                if not ctype:
+                if suffix == ".apk":
+                    ctype = "application/vnd.android.package-archive"
+                elif not ctype:
                     ctype = "application/octet-stream"
                 if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
                     ctype += "; charset=utf-8"
@@ -1551,7 +1555,9 @@ class VanshiHandler(BaseHTTPRequestHandler):
             raw_data = target.read_bytes()
             gz_data = b""
             ctype, _ = mimetypes.guess_type(key)
-            if not ctype:
+            if suffix == ".apk":
+                ctype = "application/vnd.android.package-archive"
+            elif not ctype:
                 ctype = "application/octet-stream"
 
         use_gz = wants_gzip and bool(gz_data)
@@ -1684,7 +1690,8 @@ def main() -> None:
     mimetypes.add_type("application/vnd.android.package-archive", ".apk")
 
     server = ThreadingHTTPServer((args.host, args.port), VanshiHandler)
-    print(f"Hide and Seek by Vanshi running at http://{args.host}:{args.port}")
+    server.daemon_threads = True
+    print(f"Hide and Seek by Vanshi v5.0.0 running at http://{args.host}:{args.port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

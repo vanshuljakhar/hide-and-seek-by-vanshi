@@ -237,7 +237,11 @@ export function renderRecapScreen(root, app, snap) {
         });
         body.querySelector("#dk-optout")?.addEventListener("click", async () => {
           playTap();
-          await app.client.toggleOptOut(curCard.id);
+          curCard.optedOut = true;
+          try {
+            await app.client.toggleOptOut(curCard.id);
+          } catch {}
+          app.toast("Hid your mugshot from recap");
           draw();
         });
       }
@@ -265,7 +269,7 @@ export function renderRecapScreen(root, app, snap) {
             ${RANK_TIERS.map(
               (t) => `<span class="rt-stop rt-stop-${t.key}${profile.points >= t.min ? " is-on" : ""}" style="left:${(t.min / MAX_RANK_POINTS) * 100}%"><em>${t.name}</em></span>`
             ).join("")}
-            <span class="rt-rider" style="left:${rank.pct}%">
+            <span class="rt-rider" style="left:${Math.max(4, Math.min(96, rank.pct))}%">
               <span class="rt-rider-face">${renderOddballSvg(profile.avatar, { size: 28, mood: "runner" })}</span>
             </span>
           </div>
@@ -315,6 +319,17 @@ export function renderRecapScreen(root, app, snap) {
   return { destroy: cleanupCard };
 }
 
+function rrect(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
 // ==================== Post-Round Animated Street Route Replay ====================
 function openRouteReplayModal(snap) {
   const modalRoot = document.getElementById("modal-root");
@@ -324,6 +339,18 @@ function openRouteReplayModal(snap) {
   const center = snap.center || { lat: 28.6139, lng: 77.209 };
   const radius = Math.max(80, snap.settings?.radius_m || 200);
   const cosLat = Math.max(0.05, Math.cos((center.lat * Math.PI) / 180));
+
+  // Part 33: Auto-fit canvas bounds to include BOTH Safe Zone and farthest trail point!
+  let maxDistM = radius * 1.15;
+  for (const pts of Object.values(trails)) {
+    for (const pt of pts || []) {
+      const dx = (pt.lng - center.lng) * 111320 * cosLat;
+      const dy = (pt.lat - center.lat) * 111320;
+      const d = Math.hypot(dx, dy);
+      if (d * 1.12 > maxDistM && d < 5000) maxDistM = d * 1.12;
+    }
+  }
+  const scale = 142 / maxDistM;
 
   modalRoot.innerHTML = `
     <div class="sheet-modal-backdrop center-modal" id="rp-back">
@@ -357,7 +384,6 @@ function openRouteReplayModal(snap) {
   const toXY = (loc) => {
     const dx = (loc.lng - center.lng) * 111320 * cosLat;
     const dy = (loc.lat - center.lat) * 111320;
-    const scale = 140 / (radius * 1.15);
     return { x: 170 + dx * scale, y: 170 - dy * scale };
   };
 
@@ -376,7 +402,6 @@ function openRouteReplayModal(snap) {
     }
 
     // Outer & shrinking zone ring
-    const scale = 140 / (radius * 1.15);
     ctx.strokeStyle = "rgba(255,255,255,0.28)";
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(170, 170, radius * scale, 0, Math.PI * 2); ctx.stroke();
@@ -384,26 +409,54 @@ function openRouteReplayModal(snap) {
     const curRad = radius * (1 - prog * 0.72);
     ctx.strokeStyle = "#c8f963";
     ctx.setLineDash([6, 5]);
-    ctx.beginPath(); ctx.arc(170, 170, Math.max(12, curRad * scale), 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(170, 170, Math.max(10, curRad * scale), 0, Math.PI * 2); ctx.stroke();
     ctx.setLineDash([]);
 
-    // Player trails up to curT
+    // Player trails up to curT with smooth 60fps linear interpolation!
     for (const p of snap.players || []) {
-      const pts = (trails[p.id] || []).filter((pt) => pt.t <= curT);
-      if (!pts.length) continue;
-      for (let i = 1; i < pts.length; i++) {
-        const a = toXY(pts[i - 1]);
-        const b = toXY(pts[i]);
-        ctx.strokeStyle = pts[i].role === "seeker" ? "#ff5a4e" : "#c8f963";
+      const allPts = trails[p.id] || [];
+      if (!allPts.length) continue;
+      let lastIdx = -1;
+      for (let i = 0; i < allPts.length; i++) {
+        if (allPts[i].t <= curT) lastIdx = i;
+        else break;
+      }
+      if (lastIdx < 0) continue;
+
+      for (let i = 1; i <= lastIdx; i++) {
+        const a = toXY(allPts[i - 1]);
+        const b = toXY(allPts[i]);
+        ctx.strokeStyle = allPts[i].role === "seeker" ? "#ff5a4e" : "#c8f963";
         ctx.lineWidth = 3;
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
         ctx.stroke();
       }
-      const head = pts[pts.length - 1];
-      const hp = toXY(head);
-      ctx.fillStyle = head.role === "seeker" ? "#ff5a4e" : "#c8f963";
+
+      let headLoc = allPts[lastIdx];
+      if (lastIdx + 1 < allPts.length) {
+        const nextPt = allPts[lastIdx + 1];
+        const span = Math.max(1, nextPt.t - headLoc.t);
+        const f = Math.max(0, Math.min(1, (curT - headLoc.t) / span));
+        const interp = {
+          lat: headLoc.lat + (nextPt.lat - headLoc.lat) * f,
+          lng: headLoc.lng + (nextPt.lng - headLoc.lng) * f,
+          role: headLoc.role,
+        };
+        const a = toXY(headLoc);
+        const b = toXY(interp);
+        ctx.strokeStyle = headLoc.role === "seeker" ? "#ff5a4e" : "#c8f963";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        headLoc = interp;
+      }
+
+      const hp = toXY(headLoc);
+      ctx.fillStyle = headLoc.role === "seeker" ? "#ff5a4e" : "#c8f963";
       ctx.beginPath(); ctx.arc(hp.x, hp.y, 6, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = "#0a0e14"; ctx.lineWidth = 2; ctx.stroke();
       ctx.font = "bold 11px sans-serif";
@@ -434,14 +487,15 @@ function openRouteReplayModal(snap) {
 
   let lastFrame = performance.now();
   const loop = (now) => {
+    if (!cv.isConnected) return;
     const dt = Math.min(0.1, (now - lastFrame) / 1000);
     lastFrame = now;
-    if (playing) {
+    if (playing && !document.hidden) {
       prog += dt * 0.08 * speed;
       if (prog >= 1) prog = 0;
       scrub.value = String(Math.round(prog * 1000));
     }
-    renderFrame();
+    if (!document.hidden) renderFrame();
     raf = requestAnimationFrame(loop);
   };
   raf = requestAnimationFrame(loop);
@@ -513,19 +567,17 @@ function downloadStoryPoster(snap, app, verdictText, verdictSub, winners, topSee
 
   // Finish drawing after optional best catch photo loads
   const finish = (photoImg) => {
-    // Photo / Showcase card
+    // Photo / Showcase card (Part 34: rrect polyfill works on ALL Android WebViews!)
     ctx.fillStyle = "#16202e";
     ctx.strokeStyle = "#c8f963";
     ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.roundRect(110, 420, 500, 390, 24);
+    rrect(ctx, 110, 420, 500, 390, 24);
     ctx.fill();
     ctx.stroke();
 
     if (photoImg) {
       ctx.save();
-      ctx.beginPath();
-      ctx.roundRect(126, 436, 468, 300, 16);
+      rrect(ctx, 126, 436, 468, 300, 16);
       ctx.clip();
       const sc = Math.max(468 / photoImg.width, 300 / photoImg.height);
       const dw = photoImg.width * sc;
@@ -549,8 +601,7 @@ function downloadStoryPoster(snap, app, verdictText, verdictSub, winners, topSee
     ctx.fillStyle = "#121923";
     ctx.strokeStyle = "#2c3746";
     ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(70, 850, 580, 270, 20);
+    rrect(ctx, 70, 850, 580, 270, 20);
     ctx.fill();
     ctx.stroke();
 
@@ -606,6 +657,7 @@ function downloadStoryPoster(snap, app, verdictText, verdictSub, winners, topSee
 
 function openSelfieCamera(app, onCaptured) {
   const modalRoot = document.getElementById("modal-root");
+  const profile = loadProfile();
   let stream = null;
   const stop = () => {
     if (stream) {
@@ -632,15 +684,29 @@ function openSelfieCamera(app, onCaptured) {
     </div>
   `;
 
+  const showFallback = () => {
+    const st = modalRoot.querySelector("#sf-stage");
+    if (st) {
+      st.classList.remove("is-mirror");
+      st.innerHTML = `<div style="text-align:center;padding:24px;display:grid;gap:12px;justify-items:center">${renderOddballSvg(profile.avatar, { size: 124, mood: "runner" })}<p class="small muted">Front camera unavailable — tap the Shutter button below to generate a Winner Oddball card!</p></div>`;
+    }
+  };
+
   const video = modalRoot.querySelector("#sf-video");
   if (navigator.mediaDevices?.getUserMedia) {
     navigator.mediaDevices
       .getUserMedia({ video: { facingMode: "user" }, audio: false })
       .then((s) => {
+        if (!document.getElementById("sf-video")) {
+          s.getTracks().forEach((t) => t.stop());
+          return;
+        }
         stream = s;
         if (video) video.srcObject = s;
       })
-      .catch(() => {});
+      .catch(showFallback);
+  } else {
+    showFallback();
   }
 
   modalRoot.querySelector("#sf-cancel")?.addEventListener("click", () => {
@@ -664,8 +730,7 @@ function openSelfieCamera(app, onCaptured) {
       ctx.drawImage(video, (480 - w) / 2, (600 - h) / 2, w, h);
       photo = cv.toDataURL("image/jpeg", 0.84);
     } else {
-      const p = loadProfile();
-      photo = renderSyntheticMugshot({ name: p.name || "WINNER", avatar: p.avatar }, "VNS-WIN");
+      photo = renderSyntheticMugshot({ name: profile.name || "WINNER", avatar: profile.avatar }, "VNS-WIN");
     }
     stop();
     modalRoot.innerHTML = "";

@@ -162,8 +162,8 @@ public class LocalGameServer {
                 JSONObject ok = new JSONObject();
                 ok.put("ok", true);
                 ok.put("app", "Hide and Seek by Vanshi (Android)");
-                ok.put("version", "4.1.1");
-                ok.put("versionCode", 8);
+                ok.put("version", "5.0.0");
+                ok.put("versionCode", 9);
                 ok.put("rooms", rooms.size());
                 sendJson(out, 200, ok);
                 sock.close();
@@ -174,8 +174,8 @@ public class LocalGameServer {
                 JSONObject ver = new JSONObject();
                 ver.put("ok", true);
                 ver.put("app", "Hide and Seek by Vanshi (Android)");
-                ver.put("versionCode", 8);
-                ver.put("versionName", "4.1.1");
+                ver.put("versionCode", 9);
+                ver.put("versionName", "5.0.0");
                 ver.put("apkUrl", "/HideAndSeekByVanshi.apk");
                 sendJson(out, 200, ver);
                 sock.close();

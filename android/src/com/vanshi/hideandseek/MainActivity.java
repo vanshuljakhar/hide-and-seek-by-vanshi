@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#000000"));
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         setContentView(webView);
 
         WebSettings settings = webView.getSettings();
@@ -90,6 +91,9 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        }
 
         webView.addJavascriptInterface(new NativeBridge(), "VanshiNative");
 
@@ -336,6 +340,22 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) {
+            webView.onPause();
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
         if (server != null) {
             server.stop();
@@ -376,11 +396,11 @@ public class MainActivity extends Activity {
                 long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
                 JSONObject o = new JSONObject();
                 o.put("versionCode", code);
-                o.put("versionName", pi.versionName != null ? pi.versionName : "4.1.0");
+                o.put("versionName", pi.versionName != null ? pi.versionName : "5.0.0");
                 o.put("isNative", true);
                 return o.toString();
             } catch (Exception e) {
-                return "{\"versionCode\":7,\"versionName\":\"4.1.0\",\"isNative\":true}";
+                return "{\"versionCode\":9,\"versionName\":\"5.0.0\",\"isNative\":true}";
             }
         }
 

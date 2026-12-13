@@ -32,7 +32,11 @@ function fmtLastCheck(ts) {
 }
 
 export function renderProfileScreen(root, app, opts = {}) {
+  let firstDraw = true;
   const draw = () => {
+    const prevY = firstDraw ? 0 : window.scrollY;
+    const isInitial = firstDraw;
+    firstDraw = false;
     const profile = loadProfile();
     const rank = getRankInfo(profile.points);
     const nemesis = getNemesis(profile);
@@ -68,7 +72,7 @@ export function renderProfileScreen(root, app, opts = {}) {
             ${RANK_TIERS.map(
               (t) => `<span class="rt-stop rt-stop-${t.key}${profile.points >= t.min ? " is-on" : ""}" style="left:${(t.min / MAX_RANK_POINTS) * 100}%"><em>${t.name}</em></span>`
             ).join("")}
-            <span class="rt-rider" style="left:${rank.pct}%">
+            <span class="rt-rider" style="left:${Math.max(4, Math.min(96, rank.pct))}%">
               <span class="rt-rider-face">${renderOddballSvg(profile.avatar, { size: 28, mood: "runner" })}</span>
             </span>
           </div>
@@ -212,9 +216,20 @@ export function renderProfileScreen(root, app, opts = {}) {
     `;
 
     const nameInput = root.querySelector("#prof-name-input");
-    nameInput?.addEventListener("change", () => {
-      updateProfile((p) => { p.name = nameInput.value.trim().slice(0, 20); });
-      app.toast("Player name updated!");
+    const saveName = () => {
+      const next = nameInput.value.trim().slice(0, 20);
+      if (next && next !== loadProfile().name) {
+        updateProfile((p) => { p.name = next; });
+        app.toast("Player name updated!");
+      }
+    };
+    nameInput?.addEventListener("change", saveName);
+    nameInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        saveName();
+        nameInput.blur();
+      }
     });
 
     root.querySelector("#prof-edit-ob")?.addEventListener("click", () => {
@@ -308,8 +323,10 @@ export function renderProfileScreen(root, app, opts = {}) {
       })
     );
 
-    if (opts.focusWall) {
+    if (isInitial && opts.focusWall) {
       root.querySelector("#prof-wall-sec")?.scrollIntoView({ behavior: "smooth" });
+    } else if (prevY > 0) {
+      window.scrollTo(0, prevY);
     }
   };
 

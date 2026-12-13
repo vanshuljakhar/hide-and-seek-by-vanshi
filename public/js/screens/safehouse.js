@@ -67,7 +67,7 @@ export function renderSafehouse(root, app) {
               </span>
             `
           ).join("")}
-          <span class="rt-rider" style="left:${rank.pct}%">
+          <span class="rt-rider" style="left:${Math.max(4, Math.min(96, rank.pct))}%">
             <span class="rt-rider-face">${renderOddballSvg(profile.avatar, { size: 28, mood: "runner" })}</span>
           </span>
         </div>

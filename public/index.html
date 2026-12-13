@@ -33,14 +33,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <!-- Leaflet for real-world GPS Street & Satellite maps (falls back automatically to built-in Tactical Radar SVG map offline) -->
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <!-- Bundled Leaflet 1.9.4 for instant, offline-proof real-world GPS Street & Satellite maps -->
+  <link rel="stylesheet" href="/vendor/leaflet.css?v=5.0.0" />
+  <script src="/vendor/leaflet.js?v=5.0.0"></script>
 
-  <link rel="stylesheet" href="/styles/tokens.css?v=4.1.1" />
-  <link rel="stylesheet" href="/styles/safehouse.css?v=4.1.1" />
-  <link rel="stylesheet" href="/styles/game.css?v=4.1.1" />
-  <link rel="stylesheet" href="/styles/shop-profile.css?v=4.1.1" />
+  <link rel="stylesheet" href="/styles/tokens.css?v=5.0.0" />
+  <link rel="stylesheet" href="/styles/safehouse.css?v=5.0.0" />
+  <link rel="stylesheet" href="/styles/game.css?v=5.0.0" />
+  <link rel="stylesheet" href="/styles/shop-profile.css?v=5.0.0" />
 </head>
 <body class="juice">
   <div id="root">
@@ -56,6 +56,6 @@
   <div id="modal-root"></div>
   <div id="fx-root"></div>
 
-  <script type="module" src="/js/app.js?v=4.1.1"></script>
+  <script type="module" src="/js/app.js?v=5.0.0"></script>
 </body>
 </html>

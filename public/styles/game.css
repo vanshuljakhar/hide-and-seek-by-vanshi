@@ -446,12 +446,25 @@
   display: block;
 }
 
+.map-pills-bar {
+  position: absolute;
+  top: calc(var(--hud-top) + 52px);
+  left: 12px;
+  right: 70px;
+  z-index: 25;
+  display: flex;
+  gap: 6px;
+  flex-wrap: nowrap;
+  align-items: center;
+  pointer-events: none;
+}
+
 .map-mode-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 12px;
-  min-height: 32px;
+  padding: 5px 11px;
+  min-height: 30px;
   border-radius: 999px;
   background: var(--hud-panel);
   -webkit-backdrop-filter: blur(22px) saturate(190%);
@@ -463,6 +476,11 @@
   font-weight: 800;
   pointer-events: auto;
   white-space: nowrap;
+}
+
+.my-compass-cone {
+  transition: transform 0.12s linear;
+  will-change: transform;
 }
 
 /* Leaflet Overrides */
@@ -662,7 +680,7 @@
   position: absolute;
   left: 12px;
   right: 12px;
-  top: calc(var(--hud-top) + 102px);
+  top: calc(var(--hud-top) + 92px);
   display: flex;
   flex-direction: column;
   align-items: center;

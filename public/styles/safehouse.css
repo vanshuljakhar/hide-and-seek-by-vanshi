@@ -526,11 +526,11 @@
 .sh-wall {
   position: absolute;
   z-index: 2;
-  top: 14px;
-  left: 14px;
+  top: 12px;
+  left: 12px;
   display: flex;
-  width: min(176px, calc(48vw - 14px));
-  height: 158px;
+  width: min(168px, 44%);
+  height: 152px;
   flex-direction: column;
   gap: 5px;
   padding: 9px 10px;
@@ -631,11 +631,12 @@
 .sh-chat-bubble {
   position: absolute;
   z-index: 3;
-  top: 14px;
-  left: 52%;
-  width: min(178px, 42vw);
-  min-height: 60px;
-  padding: 9px 12px;
+  top: 12px;
+  right: 12px;
+  left: auto;
+  width: min(172px, 44%);
+  min-height: 58px;
+  padding: 9px 11px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -651,20 +652,29 @@
 }
 
 .sh-chat-bubble span {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 800;
   line-height: 1.22;
 }
 
 .sh-chat-bubble small {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   margin-top: 2px;
 }
 
 .sh-chat-bubble i {
   display: none;
+}
+
+@media (max-height: 700px) {
+  .rt-road { margin-top: 8px; padding: 22px 14px 10px; }
+  .sh-stage { min-height: 222px; max-height: 260px; margin-top: 8px; }
+  .sh-wall { height: 136px; }
+  .sh-mode-row { margin-top: 8px; }
+  .sh-door-card { min-height: 72px; padding: 10px 12px; }
+  .sh-play-wrap { margin-top: 8px; }
 }
 
 .sh-oddball {

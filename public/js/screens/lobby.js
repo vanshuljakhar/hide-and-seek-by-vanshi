@@ -201,17 +201,55 @@ export function openSoloSetupModal(app) {
   draw();
 }
 
+let _lastLobbySig = "";
+
 export function renderLobbyScreen(root, app, snap) {
   const isHost = snap.me?.id === snap.hostId;
   const s = snap.settings;
   const feelInfo = GAME_FEELS.find((f) => f.id === s.feel) || { name: "Custom", icon: "⚙", tag: "Custom rules" };
   const configuredServer = (loadProfile().prefs?.serverUrl || "").trim().replace(/\/+$/, "");
-  const baseOrigin =
-    configuredServer ||
-    (window.VanshiNative && typeof window.VanshiNative.getLanUrl === "function"
-      ? window.VanshiNative.getLanUrl()
-      : window.location.origin);
+  let baseOrigin = configuredServer;
+  if (!baseOrigin) {
+    const lan =
+      window.VanshiNative && typeof window.VanshiNative.getLanUrl === "function"
+        ? window.VanshiNative.getLanUrl()
+        : window.location.origin;
+    baseOrigin =
+      lan && !lan.includes("127.0.0.1") && !lan.includes("localhost")
+        ? lan
+        : "https://hide-and-seek-by-vanshi.onrender.com";
+  }
   const inviteUrl = `${baseOrigin}/?join=${snap.code}`;
+
+  // Part 13: Avoid thrashing the DOM when unchanged or while editing a modal, and preserve Crew scroll position!
+  const sig = JSON.stringify([
+    snap.code,
+    snap.isSolo,
+    snap.hostId,
+    snap.customZone,
+    app.client.gpsState,
+    app.client.gpsAccuracy,
+    app.rolePreference || "random",
+    s.variant,
+    s.feel,
+    s.round_min,
+    s.radius_m,
+    s.headstart_s,
+    s.powers_on,
+    snap.players.map((p) => `${p.id}:${p.name}:${p.ready}:${p.bot}`),
+  ]);
+  const hasModalOpen = Boolean(document.getElementById("modal-root")?.childElementCount);
+  if (root.querySelector(".lobby-screen") && sig === _lastLobbySig) return;
+  if (root.querySelector(".lobby-screen") && hasModalOpen && sig === _lastLobbySig) return;
+  const prevStripScroll = root.querySelector(".lb-strip")?.scrollLeft || 0;
+  _lastLobbySig = sig;
+
+  const gpsBorderColor =
+    app.client.gpsState === "locked"
+      ? "var(--lime)"
+      : app.client.gpsState === "denied" || app.client.gpsState === "error"
+      ? "var(--coral)"
+      : "var(--amber)";
 
   root.innerHTML = `
     <main class="lobby-screen">
@@ -276,8 +314,8 @@ export function renderLobbyScreen(root, app, snap) {
       </section>
 
       <!-- Live GPS Lock & Play Zone Pin -->
-      <section class="lb-feel" style="border-color:${app.client.gpsState === "locked" ? "var(--lime)" : app.client.gpsState === "denied" || app.client.gpsState === "error" ? "var(--coral)" : "var(--amber)"}">
-        <div class="lb-feel-sum">
+      <section class="lb-feel">
+        <div class="lb-feel-sum" style="border-color:${gpsBorderColor}">
           <span class="lb-feel-ico">${snap.customZone ? "📌" : app.client.gpsState === "locked" ? "🛰️" : app.client.gpsState === "denied" || app.client.gpsState === "error" ? "📍" : "⏳"}</span>
           <div style="min-width:0">
             <span class="lb-feel-name">${
@@ -343,8 +381,12 @@ export function renderLobbyScreen(root, app, snap) {
     </main>
   `;
 
+  const stripEl = root.querySelector(".lb-strip");
+  if (stripEl && prevStripScroll > 0) stripEl.scrollLeft = prevStripScroll;
+
   root.querySelector("#lb-leave-btn")?.addEventListener("click", async () => {
     playTap();
+    _lastLobbySig = "";
     await app.leaveRoom();
   });
 
@@ -416,12 +458,14 @@ export function renderLobbyScreen(root, app, snap) {
     btn.addEventListener("click", () => {
       playTap();
       app.rolePreference = btn.dataset.rpref;
+      _lastLobbySig = "";
       renderLobbyScreen(root, app, snap);
     })
   );
 
   root.querySelector("#lb-start-btn")?.addEventListener("click", async () => {
     playUnlock();
+    _lastLobbySig = "";
     try {
       await app.client.startRound(app.rolePreference || "random");
     } catch (e) {
@@ -435,6 +479,7 @@ function openZonePickerModal(app, snap) {
   let lat = snap.center?.lat || app.client.lastGps?.lat || 28.6139;
   let lng = snap.center?.lng || app.client.lastGps?.lng || 77.209;
   let radiusM = snap.settings?.radius_m || 220;
+  let satOn = false;
 
   modalRoot.innerHTML = `
     <div class="sheet-modal-backdrop" id="zp-back">
@@ -444,7 +489,10 @@ function openZonePickerModal(app, snap) {
           <h2>📍 DRAG PLAY ZONE</h2>
           <button type="button" class="sheet-close" id="zp-close">✕</button>
         </div>
-        <p class="small muted" style="margin-bottom:6px">Tap anywhere on the street map or drag the pin to place your Safe Zone!</p>
+        <div class="row between" style="margin-bottom:6px;gap:8px">
+          <p class="small muted" style="margin:0">Tap map or drag pin to place Safe Zone</p>
+          <button type="button" class="chip" id="zp-layer" style="min-height:30px;padding:3px 10px;font-size:.74rem">🗺️ Streets</button>
+        </div>
         <div id="zp-map" style="width:100%;height:260px;border-radius:16px;overflow:hidden;border:2px solid var(--line);background:#121923"></div>
         <div class="field" style="margin-top:8px">
           <label>Zone Radius <b id="zp-rad-lbl">${radiusM} m</b></label>
@@ -463,6 +511,24 @@ function openZonePickerModal(app, snap) {
   let lmap = null;
   let marker = null;
   let circle = null;
+  let tiles = null;
+
+  const setTileLayer = (useSat) => {
+    if (!lmap || typeof window.L === "undefined") return;
+    const L = window.L;
+    if (tiles) lmap.removeLayer(tiles);
+    tiles = useSat
+      ? L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+          maxZoom: 19,
+          maxNativeZoom: 17,
+        })
+      : L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+          maxZoom: 20,
+          maxNativeZoom: 18,
+          subdomains: "abcd",
+        });
+    tiles.addTo(lmap);
+  };
 
   if (typeof window.L !== "undefined") {
     const L = window.L;
@@ -472,20 +538,25 @@ function openZonePickerModal(app, snap) {
       center: [lat, lng],
       zoom: 16,
     });
-    L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-      maxZoom: 20,
-      subdomains: "abcd",
-    }).addTo(lmap);
+    setTileLayer(false);
 
     circle = L.circle([lat, lng], {
       radius: radiusM,
       color: "#0a0e14",
       weight: 3,
       fillColor: "#c8f963",
-      fillOpacity: 0.2,
+      fillOpacity: 0.22,
     }).addTo(lmap);
 
-    marker = L.marker([lat, lng], { draggable: true }).addTo(lmap);
+    // Part 14: Custom glowing divIcon so Zone Picker NEVER loads broken default Leaflet PNG markers!
+    const pinIcon = L.divIcon({
+      className: "",
+      iconSize: [34, 34],
+      iconAnchor: [17, 17],
+      html: `<div style="width:34px;height:34px;border-radius:50%;background:radial-gradient(circle,#c8f963 32%,#19a84b 100%);border:3px solid #ffffff;box-shadow:0 4px 16px rgba(0,0,0,.55),0 0 18px rgba(200,249,99,.7);display:grid;place-items:center;font-size:15px">📍</div>`,
+    });
+
+    marker = L.marker([lat, lng], { draggable: true, icon: pinIcon }).addTo(lmap);
     const moveTo = (nlat, nlng) => {
       lat = nlat;
       lng = nlng;
@@ -499,7 +570,12 @@ function openZonePickerModal(app, snap) {
       circle.setLatLng(ll);
     });
     lmap.on("click", (ev) => moveTo(ev.latlng.lat, ev.latlng.lng));
-    setTimeout(() => lmap?.invalidateSize(), 120);
+    setTimeout(() => {
+      if (!lmap) return;
+      lmap.invalidateSize(false);
+      lmap.fitBounds(circle.getBounds(), { padding: [22, 22], maxZoom: 17, animate: false });
+    }, 140);
+    setTimeout(() => lmap?.invalidateSize(false), 420);
   } else {
     modalRoot.querySelector("#zp-map").innerHTML = `<div style="height:100%;display:grid;place-items:center;padding:16px;text-align:center" class="small muted">Connect to internet to see street map — slider still adjusts Safe Zone radius!</div>`;
   }
@@ -510,23 +586,40 @@ function openZonePickerModal(app, snap) {
   };
   modalRoot.querySelector("#zp-close")?.addEventListener("click", close);
   modalRoot.querySelector("#zp-back")?.addEventListener("click", (e) => { if (e.target.id === "zp-back") close(); });
+  modalRoot.querySelector("#zp-layer")?.addEventListener("click", (e) => {
+    playTap();
+    satOn = !satOn;
+    e.currentTarget.textContent = satOn ? "🛰️ Satellite" : "🗺️ Streets";
+    setTileLayer(satOn);
+  });
   modalRoot.querySelector("#zp-rad")?.addEventListener("input", (e) => {
     radiusM = Number(e.target.value);
-    modalRoot.querySelector("#zp-rad-lbl").textContent = `${radiusM} m`;
-    if (circle) circle.setRadius(radiusM);
+    const lbl = modalRoot.querySelector("#zp-rad-lbl");
+    if (lbl) lbl.textContent = `${radiusM} m`;
+    if (circle) {
+      circle.setRadius(radiusM);
+      if (lmap) lmap.fitBounds(circle.getBounds(), { padding: [22, 22], maxZoom: 17, animate: false });
+    }
   });
-  modalRoot.querySelector("#zp-gps")?.addEventListener("click", () => {
+  modalRoot.querySelector("#zp-gps")?.addEventListener("click", async (e) => {
     playTap();
-    if (app.client.lastGps) {
-      lat = app.client.lastGps.lat;
-      lng = app.client.lastGps.lng;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "⏳ GPS…";
+    const loc = await app.client.ensureGpsLock(5000);
+    btn.disabled = false;
+    btn.textContent = "🛰️ MY GPS";
+    if (loc) {
+      lat = loc.lat;
+      lng = loc.lng;
       if (marker) marker.setLatLng([lat, lng]);
       if (circle) circle.setLatLng([lat, lng]);
-      if (lmap) lmap.setView([lat, lng], 16, { animate: true });
+      if (lmap && circle) {
+        lmap.fitBounds(circle.getBounds(), { padding: [22, 22], maxZoom: 17, animate: true });
+      }
       app.toast("🛰️ Snapped pin to your live GPS!");
     } else {
-      app.client.retryGps();
-      app.toast("⏳ Locking live GPS…");
+      app.toast("Could not lock GPS yet — check Location permission!", "warn");
     }
   });
   modalRoot.querySelector("#zp-save")?.addEventListener("click", async () => {
@@ -572,6 +665,7 @@ function openRulesModal(app, snap) {
   const modalRoot = document.getElementById("modal-root");
 
   const draw = () => {
+    const prevScroll = modalRoot.querySelector(".sheet-scroll")?.scrollTop || 0;
     modalRoot.innerHTML = `
       <div class="sheet-modal-backdrop" id="rl-back">
         <div class="sheet-modal" role="dialog" aria-label="Game Feel and Rules">
@@ -607,23 +701,23 @@ function openRulesModal(app, snap) {
 
             <h3>Custom Sliders</h3>
             <div class="field">
-              <label>Round Length <b>${draft.round_min} min</b></label>
+              <label>Round Length <b id="rl-min-v">${draft.round_min} min</b></label>
               <input type="range" id="rl-min" min="2" max="40" value="${draft.round_min}" />
             </div>
             <div class="field">
-              <label>Safe Zone Radius <b>${draft.radius_m} m</b></label>
+              <label>Safe Zone Radius <b id="rl-rad-v">${draft.radius_m} m</b></label>
               <input type="range" id="rl-rad" min="80" max="1500" step="10" value="${draft.radius_m}" />
             </div>
             <div class="field">
-              <label>Head Start <b>${draft.headstart_s} s</b></label>
+              <label>Head Start <b id="rl-hs-v">${draft.headstart_s} s</b></label>
               <input type="range" id="rl-hs" min="10" max="180" step="5" value="${draft.headstart_s}" />
             </div>
             <div class="field">
-              <label>Blink Interval <b>${draft.blink_interval_s} s</b></label>
+              <label>Blink Interval <b id="rl-blk-v">${draft.blink_interval_s} s</b></label>
               <input type="range" id="rl-blk" min="8" max="45" step="1" value="${draft.blink_interval_s}" />
             </div>
             <div class="field">
-              <label>Seekers <b>${draft.seekers_count || 1}</b></label>
+              <label>Seekers <b id="rl-sk-v">${draft.seekers_count || 1}</b></label>
               <input type="range" id="rl-sk" min="1" max="4" value="${draft.seekers_count || 1}" />
             </div>
             <div class="pref-row">
@@ -640,6 +734,9 @@ function openRulesModal(app, snap) {
         </div>
       </div>
     `;
+
+    const sc = modalRoot.querySelector(".sheet-scroll");
+    if (sc && prevScroll > 0) sc.scrollTop = prevScroll;
 
     const close = () => (modalRoot.innerHTML = "");
     modalRoot.querySelector("#rl-close")?.addEventListener("click", close);
@@ -670,18 +767,22 @@ function openRulesModal(app, snap) {
       })
     );
 
-    const bindRange = (sel, key) => {
+    // Part 16: Update labels in-place during drag so Android touch sliders never break under your finger!
+    const bindRange = (sel, lblSel, key, unit) => {
       modalRoot.querySelector(sel)?.addEventListener("input", (e) => {
-        draft[key] = Number(e.target.value);
+        const val = Number(e.target.value);
+        draft[key] = val;
         draft.feel = "custom";
-        draw();
+        const lbl = modalRoot.querySelector(lblSel);
+        if (lbl) lbl.textContent = unit ? `${val} ${unit}` : String(val);
+        modalRoot.querySelectorAll("[data-feel]").forEach((b) => b.classList.remove("on"));
       });
     };
-    bindRange("#rl-min", "round_min");
-    bindRange("#rl-rad", "radius_m");
-    bindRange("#rl-hs", "headstart_s");
-    bindRange("#rl-blk", "blink_interval_s");
-    bindRange("#rl-sk", "seekers_count");
+    bindRange("#rl-min", "#rl-min-v", "round_min", "min");
+    bindRange("#rl-rad", "#rl-rad-v", "radius_m", "m");
+    bindRange("#rl-hs", "#rl-hs-v", "headstart_s", "s");
+    bindRange("#rl-blk", "#rl-blk-v", "blink_interval_s", "s");
+    bindRange("#rl-sk", "#rl-sk-v", "seekers_count", "");
 
     modalRoot.querySelector("#rl-pw")?.addEventListener("click", () => {
       playTap();

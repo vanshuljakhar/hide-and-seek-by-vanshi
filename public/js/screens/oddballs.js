@@ -66,7 +66,7 @@ export function renderOddballsScreen(root, app) {
             ${isYours ? "YOURS" : "PICK"}
           </button>
           <div class="op-dots">
-            ${ODDBALL_PRESETS.map((o, i) => `<i class="${i === currentIdx ? "on" : ""}" data-idx="${i}"></i>`).join("")}
+            ${ODDBALL_PRESETS.map((o, i) => `<i class="${i === currentIdx ? "on" : ""}" data-idx="${i}" style="cursor:pointer" title="${o.name}"></i>`).join("")}
           </div>
         </div>
       </main>
@@ -80,6 +80,13 @@ export function renderOddballsScreen(root, app) {
 
     root.querySelector("#op-prev")?.addEventListener("click", () => step(-1));
     root.querySelector("#op-next")?.addEventListener("click", () => step(1));
+    root.querySelectorAll(".op-dots [data-idx]").forEach((dot) =>
+      dot.addEventListener("click", () => {
+        playTap();
+        currentIdx = Number(dot.dataset.idx);
+        draw();
+      })
+    );
     root.querySelector("#op-mascot")?.addEventListener("click", () => playBoing());
     root.querySelector("#op-pick-btn")?.addEventListener("click", () => {
       updateProfile((prof) => {
@@ -116,6 +123,7 @@ export function openCustomStudio(app, onDone) {
   const modalRoot = document.getElementById("modal-root");
 
   const render = () => {
+    const prevScroll = modalRoot.querySelector(".sheet-scroll")?.scrollTop || 0;
     modalRoot.innerHTML = `
       <div class="sheet-modal-backdrop" id="ob-backdrop">
         <div class="sheet-modal" role="dialog" aria-label="Funky Oddball Studio">
@@ -189,6 +197,9 @@ export function openCustomStudio(app, onDone) {
         </div>
       </div>
     `;
+
+    const sc = modalRoot.querySelector(".sheet-scroll");
+    if (sc && prevScroll > 0) sc.scrollTop = prevScroll;
 
     const close = () => (modalRoot.innerHTML = "");
     modalRoot.querySelector("#ob-close")?.addEventListener("click", close);
