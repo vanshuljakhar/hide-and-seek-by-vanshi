@@ -4,8 +4,12 @@ A custom real-world outdoor multiplayer hide-and-seek web & Android app — buil
 
 **Live 24/7 Server:** `https://hide-and-seek-by-vanshi.onrender.com`
 
-## Features (v4.0 Apple Music Liquid Glass · AMOLED Black & Apple Light)
+## Features (v4.1 Apple Music Liquid Glass · Auto-Updater · AMOLED & Light)
 
+- **In-App Auto-Update & Live Version Checker**:
+  - Automatically checks `/api/version` on launch & resume to compare the installed app build against the latest 24/7 release.
+  - Dedicated **Profile → App Updates** panel with **Auto-Update App** (`ON`/`OFF`), **Auto-Check on Launch** (`ON`/`OFF`), installed build display, and instant **🔍 Check for Updates** button.
+  - Native Android `PackageInstaller.Session` downloader inside [`MainActivity.java`](android/src/com/vanshi/hideandseek/MainActivity.java) streams live download progress (`0%–100%`) into a Liquid Glass modal and opens Android's native in-place **Update** prompt (keeping all player stats, skins, and Mugshot Wall intact).
 - **Dual Theme Engine (Matte Black AMOLED + Crisp Apple Light)**:
   - True `#000000` pitch-black AMOLED OLED surfaces with frosted translucent **Liquid Glass** (`backdrop-filter: blur(28px) saturate(190%)`), specular hairline borders, and ambient radial glows.
   - Instant 1-tap toggle between **🌑 Matte Black AMOLED** and **☀️ Apple Light** (`#F5F5F7` pearl surfaces + milky frosted glass) right in the Safehouse top bar and Profile → Appearance, syncing native Android Status Bar & Nav Bar colors + zero-FOUC boot.

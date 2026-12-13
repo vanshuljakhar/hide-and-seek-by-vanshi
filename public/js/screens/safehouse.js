@@ -2,6 +2,7 @@
 
 import { APP_SHORT, APP_BYLINE, SAFEHOUSE_QUIPS, RANK_TIERS, MAX_RANK_POINTS, getRankInfo } from "../data.js";
 import { loadProfile, loadMugshotWall } from "../storage.js";
+import { getUpdateState } from "../updater.js";
 import { renderOddballSvg } from "../oddball.js";
 import { playBoing, playTap } from "../audio.js";
 
@@ -12,6 +13,7 @@ export function renderSafehouse(root, app) {
   const rank = getRankInfo(profile.points);
   const wall = loadMugshotWall().slice(0, 4);
   const quip = SAFEHOUSE_QUIPS[quipIdx % SAFEHOUSE_QUIPS.length];
+  const upd = getUpdateState();
 
   const polaroids = wall.length
     ? wall
@@ -123,6 +125,20 @@ export function renderSafehouse(root, app) {
       </section>
 
       ${
+        upd.status === "available" && upd.remote
+          ? `
+            <button type="button" class="sh-rejoin-banner" id="sh-update-btn" style="border-color:var(--amber)">
+              <span>
+                <b style="color:var(--amber)">✨ Update v${upd.remote.versionName} Available</b>
+                <small>Tap to download &amp; install the latest version</small>
+              </span>
+              <span style="color:var(--amber);font:800 .88rem var(--body)">UPDATE ›</span>
+            </button>
+          `
+          : ""
+      }
+
+      ${
         app.client.code && app.client.snap && app.client.snap.status !== "ended"
           ? `
             <button type="button" class="sh-rejoin-banner" id="sh-rejoin-btn">
@@ -212,6 +228,10 @@ export function renderSafehouse(root, app) {
   root.querySelector("#sh-rejoin-btn")?.addEventListener("click", () => {
     playTap();
     app.resumeRoom();
+  });
+  root.querySelector("#sh-update-btn")?.addEventListener("click", () => {
+    playTap();
+    app.openUpdateSheet();
   });
 }
 

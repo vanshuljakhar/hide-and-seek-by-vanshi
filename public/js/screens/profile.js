@@ -12,6 +12,7 @@ import { renderOddballSvg } from "../oddball.js";
 import { mountAnimatedMugshotCard } from "../mugshot-card.js";
 import { openCustomStudio } from "./oddballs.js";
 import { openHowToPlayModal } from "./safehouse.js";
+import { checkForUpdates, getUpdateState, openUpdateModal } from "../updater.js";
 import { playTap } from "../audio.js";
 
 function fmtDuration(sec) {
@@ -19,6 +20,15 @@ function fmtDuration(sec) {
   const m = Math.floor(sec / 60);
   const s = Math.round(sec % 60);
   return m ? `${m}m ${s}s` : `${s}s`;
+}
+
+function fmtLastCheck(ts) {
+  if (!ts) return "Never checked yet";
+  const diffMin = Math.floor((Date.now() - ts) / 60000);
+  if (diffMin < 1) return "Checked just now";
+  if (diffMin < 60) return `Checked ${diffMin}m ago`;
+  const h = Math.floor(diffMin / 60);
+  return h < 24 ? `Checked ${h}h ago` : `Checked ${new Date(ts).toLocaleDateString()}`;
 }
 
 export function renderProfileScreen(root, app, opts = {}) {
@@ -29,6 +39,9 @@ export function renderProfileScreen(root, app, opts = {}) {
     const wall = loadMugshotWall();
     const earnedStamps = ESCAPE_MILESTONES.filter((n) => profile.stats.escapes >= n);
     const nextStamp = ESCAPE_MILESTONES.find((n) => profile.stats.escapes < n);
+    const upd = getUpdateState();
+    const hasUpdate = upd.status === "available" && upd.remote;
+    const isChecking = upd.status === "checking";
 
     root.innerHTML = `
       <main class="tab-screen">
@@ -115,6 +128,38 @@ export function renderProfileScreen(root, app, opts = {}) {
           }
         </section>
 
+        <!-- App Updates (Live Version Checker & Auto-Update) -->
+        <section style="display:grid;gap:10px">
+          <h3 style="margin:0">APP UPDATES</h3>
+          <div class="pref-row" style="display:grid;gap:10px">
+            <div class="row between" style="gap:8px">
+              <div>
+                <b>Version v${escapeHtml(upd.current.versionName)} <span class="small muted">(Build ${upd.current.versionCode})</span></b>
+                <div class="small muted">${hasUpdate ? `✨ v${escapeHtml(upd.remote.versionName)} available to install!` : escapeHtml(upd.detail || fmtLastCheck(upd.lastCheckedAt))}</div>
+              </div>
+              <span class="shop-tag ${hasUpdate ? "coins" : "free"}">${isChecking ? "CHECKING…" : hasUpdate ? "UPDATE!" : "LATEST"}</span>
+            </div>
+            <div class="row" style="gap:8px">
+              <button type="button" class="ghost-btn" id="pref-check-upd" style="flex:1" ${isChecking ? "disabled" : ""}>${isChecking ? "⏳ Checking…" : "🔍 Check for Updates"}</button>
+              ${hasUpdate ? `<button type="button" class="chip on" id="pref-install-upd" style="flex:1">⬇️ Install v${escapeHtml(upd.remote.versionName)}</button>` : ""}
+            </div>
+          </div>
+          <div class="pref-row">
+            <div>
+              <b>Auto-Update App</b>
+              <div class="small muted">Automatically download &amp; prompt install whenever a newer version drops</div>
+            </div>
+            <button type="button" class="chip${profile.prefs.autoUpdate !== false ? " on" : ""}" id="pref-autoupd">${profile.prefs.autoUpdate !== false ? "ON" : "OFF"}</button>
+          </div>
+          <div class="pref-row">
+            <div>
+              <b>Auto-Check on Launch</b>
+              <div class="small muted">Silently check for new versions when you open the app</div>
+            </div>
+            <button type="button" class="chip${profile.prefs.autoCheckUpdates !== false ? " on" : ""}" id="pref-autochk">${profile.prefs.autoCheckUpdates !== false ? "ON" : "OFF"}</button>
+          </div>
+        </section>
+
         <!-- Preferences & Guide -->
         <section style="display:grid;gap:10px">
           <h3 style="margin:0">APPEARANCE &amp; SETTINGS</h3>
@@ -162,7 +207,7 @@ export function renderProfileScreen(root, app, opts = {}) {
           <button type="button" class="cta outline" id="prof-guide-btn">HOW TO PLAY &amp; SAFETY</button>
         </section>
 
-        <p class="small muted" style="text-align:center;padding-bottom:8px">Hide and Seek by Vanshi · Privacy-first outdoor game</p>
+        <p class="small muted" style="text-align:center;padding-bottom:8px">Hide and Seek by Vanshi · v${escapeHtml(upd.current.versionName)} · Privacy-first outdoor game</p>
       </main>
     `;
 
@@ -175,6 +220,42 @@ export function renderProfileScreen(root, app, opts = {}) {
     root.querySelector("#prof-edit-ob")?.addEventListener("click", () => {
       playTap();
       openCustomStudio(app, draw);
+    });
+
+    root.querySelector("#pref-check-upd")?.addEventListener("click", async () => {
+      playTap();
+      const btn = root.querySelector("#pref-check-upd");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ Checking…";
+      }
+      await checkForUpdates(app, { manual: true, autoLaunch: true });
+      draw();
+    });
+
+    root.querySelector("#pref-install-upd")?.addEventListener("click", () => {
+      playTap();
+      openUpdateModal(app, { autoStart: false });
+    });
+
+    root.querySelector("#pref-autoupd")?.addEventListener("click", () => {
+      updateProfile((p) => {
+        const next = p.prefs.autoUpdate === false;
+        p.prefs.autoUpdate = next;
+        if (next) p.prefs.autoCheckUpdates = true;
+      });
+      playTap();
+      const on = loadProfile().prefs.autoUpdate !== false;
+      app.toast(on ? "✨ Auto-Update enabled!" : "Auto-Update turned off (manual check still works)");
+      draw();
+    });
+
+    root.querySelector("#pref-autochk")?.addEventListener("click", () => {
+      updateProfile((p) => {
+        p.prefs.autoCheckUpdates = p.prefs.autoCheckUpdates === false;
+      });
+      playTap();
+      draw();
     });
 
     root.querySelector("#pref-theme-dark")?.addEventListener("click", () => {

@@ -3,8 +3,11 @@ package com.vanshi.hideandseek;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
@@ -12,6 +15,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
 import android.view.WindowManager;
@@ -26,12 +30,18 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
@@ -39,11 +49,15 @@ import java.util.List;
 public class MainActivity extends Activity {
     private static final int REQ_PERMS = 101;
     private static final int REQ_FILE_CHOOSER = 102;
+    private static final int REQ_INSTALL_PERM = 103;
+    private static final String ACTION_INSTALL_STATUS = "com.vanshi.hideandseek.INSTALL_STATUS";
 
     private WebView webView;
     private LocalGameServer server;
     private ValueCallback<Uri[]> filePathCallback;
     private long lastBackPress = 0L;
+    private volatile String pendingUpdateUrl = null;
+    private volatile boolean updateBusy = false;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -135,6 +149,138 @@ public class MainActivity extends Activity {
         webView.loadUrl("http://127.0.0.1:" + port + "/");
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent != null && ACTION_INSTALL_STATUS.equals(intent.getAction())) {
+            int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (confirm != null) {
+                    emitUpdateEvent("prompt", 100, "Tap Update to install the new version!");
+                    try {
+                        startActivity(confirm);
+                    } catch (Exception e) {
+                        updateBusy = false;
+                        emitUpdateEvent("error", 0, "Could not open Android installer: " + e.getMessage());
+                    }
+                } else {
+                    updateBusy = false;
+                    emitUpdateEvent("error", 0, "Installer confirmation unavailable");
+                }
+            } else if (status == PackageInstaller.STATUS_SUCCESS) {
+                updateBusy = false;
+                emitUpdateEvent("done", 100, "Updated successfully!");
+                Toast.makeText(this, "Hide & Seek by Vanshi updated!", Toast.LENGTH_LONG).show();
+            } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
+                updateBusy = false;
+                emitUpdateEvent("cancelled", 0, "Update cancelled");
+            } else {
+                updateBusy = false;
+                emitUpdateEvent("error", 0, msg != null && !msg.isEmpty() ? msg : "Install failed (code " + status + ")");
+            }
+        }
+    }
+
+    private void emitUpdateEvent(final String state, final int pct, final String detail) {
+        runOnUiThread(() -> {
+            if (webView == null) return;
+            try {
+                String js = "window.__vanshiUpdateEvent && window.__vanshiUpdateEvent("
+                        + JSONObject.quote(state) + "," + pct + "," + JSONObject.quote(detail == null ? "" : detail) + ");";
+                webView.evaluateJavascript(js, null);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void startApkDownloadAndInstall(final String apkUrl) {
+        if (updateBusy) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+            pendingUpdateUrl = apkUrl;
+            emitUpdateEvent("permission", 0, "Allow app installs from this source once, then return to auto-install!");
+            runOnUiThread(() -> {
+                try {
+                    Toast.makeText(this, "Enable 'Allow from this source' to auto-install updates", Toast.LENGTH_LONG).show();
+                    Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+                    startActivityForResult(perm, REQ_INSTALL_PERM);
+                } catch (Exception e) {
+                    emitUpdateEvent("error", 0, "Could not open install permission settings");
+                }
+            });
+            return;
+        }
+
+        updateBusy = true;
+        emitUpdateEvent("downloading", 2, "Connecting to update server…");
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(apkUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(15_000);
+                conn.setReadTimeout(30_000);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("User-Agent", "HideAndSeekByVanshi-Updater");
+                int code = conn.getResponseCode();
+                if (code != HttpURLConnection.HTTP_OK) {
+                    throw new Exception("Server returned HTTP " + code);
+                }
+
+                int total = conn.getContentLength();
+                ByteArrayOutputStream bos = new ByteArrayOutputStream(total > 0 ? total : 256 * 1024);
+                byte[] buf = new byte[16 * 1024];
+                int read;
+                int done = 0;
+                int lastPct = 2;
+                try (InputStream is = conn.getInputStream()) {
+                    while ((read = is.read(buf)) > 0) {
+                        bos.write(buf, 0, read);
+                        done += read;
+                        if (total > 0) {
+                            int pct = Math.min(96, Math.max(4, (int) ((done * 95L) / total)));
+                            if (pct - lastPct >= 3) {
+                                lastPct = pct;
+                                emitUpdateEvent("downloading", pct, "Downloading update (" + (done / 1024) + " KB)…");
+                            }
+                        }
+                    }
+                }
+                byte[] apkBytes = bos.toByteArray();
+                if (apkBytes.length < 4096 || apkBytes[0] != 'P' || apkBytes[1] != 'K') {
+                    throw new Exception("Downloaded file was not a valid APK package");
+                }
+
+                emitUpdateEvent("installing", 98, "Opening Android installer…");
+                PackageInstaller pi = getPackageManager().getPackageInstaller();
+                PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                        PackageInstaller.SessionParams.MODE_FULL_INSTALL
+                );
+                params.setSize(apkBytes.length);
+                int sessionId = pi.createSession(params);
+                try (PackageInstaller.Session session = pi.openSession(sessionId)) {
+                    try (OutputStream out = session.openWrite("vanshi_update.apk", 0, apkBytes.length)) {
+                        out.write(apkBytes);
+                        session.fsync(out);
+                    }
+                    Intent cbIntent = new Intent(MainActivity.this, MainActivity.class);
+                    cbIntent.setAction(ACTION_INSTALL_STATUS);
+                    cbIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    // FLAG_MUTABLE (0x02000000) required on Android 12+ (API 31+) for PackageInstaller callbacks
+                    int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? 0x02000000 : 0);
+                    PendingIntent sender = PendingIntent.getActivity(MainActivity.this, sessionId, cbIntent, piFlags);
+                    session.commit(sender.getIntentSender());
+                }
+            } catch (Exception e) {
+                updateBusy = false;
+                emitUpdateEvent("error", 0, e.getMessage() != null ? e.getMessage() : "Update download failed");
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
     private void requestNeededPermissions() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
         String[] wanted = new String[]{
@@ -159,6 +305,16 @@ public class MainActivity extends Activity {
             Uri[] result = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
             filePathCallback.onReceiveValue(result);
             filePathCallback = null;
+            return;
+        }
+        if (requestCode == REQ_INSTALL_PERM) {
+            String url = pendingUpdateUrl;
+            pendingUpdateUrl = null;
+            if (url != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && getPackageManager().canRequestPackageInstalls()) {
+                startApkDownloadAndInstall(url);
+            } else {
+                emitUpdateEvent("cancelled", 0, "Install permission not granted yet");
+            }
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
@@ -213,6 +369,37 @@ public class MainActivity extends Activity {
     }
 
     public class NativeBridge {
+        @JavascriptInterface
+        public String getAppVersion() {
+            try {
+                PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
+                JSONObject o = new JSONObject();
+                o.put("versionCode", code);
+                o.put("versionName", pi.versionName != null ? pi.versionName : "4.1.0");
+                o.put("isNative", true);
+                return o.toString();
+            } catch (Exception e) {
+                return "{\"versionCode\":7,\"versionName\":\"4.1.0\",\"isNative\":true}";
+            }
+        }
+
+        @JavascriptInterface
+        public void downloadAndInstallUpdate(String apkUrl) {
+            if (apkUrl == null || apkUrl.trim().isEmpty()) return;
+            startApkDownloadAndInstall(apkUrl.trim());
+        }
+
+        @JavascriptInterface
+        public void openExternalUrl(String url) {
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
         @JavascriptInterface
         public void setTheme(String mode) {
             final boolean isLight = "light".equalsIgnoreCase(mode);

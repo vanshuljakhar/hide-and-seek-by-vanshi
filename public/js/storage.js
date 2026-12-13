@@ -54,6 +54,10 @@ function defaultProfile() {
       haptic: true,
       mapMode: "auto",
       theme: "dark", // "dark" (Matte Black AMOLED) | "light" (Apple Light)
+      autoUpdate: true,
+      autoCheckUpdates: true,
+      lastUpdateCheck: 0,
+      skippedVersionCode: 0,
       serverUrl: typeof window !== "undefined" && window.VanshiNative ? PERMANENT_SERVER_URL : "",
     },
   };

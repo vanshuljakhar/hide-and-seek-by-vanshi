@@ -2,6 +2,7 @@
 
 import { GameClient } from "./engine.js";
 import { applyTheme, loadProfile, updateProfile } from "./storage.js";
+import { checkForUpdates, getUpdateState, openUpdateModal } from "./updater.js";
 import { renderSafehouse } from "./screens/safehouse.js";
 import { renderOddballsScreen } from "./screens/oddballs.js";
 import { renderShopScreen } from "./screens/shop.js";
@@ -49,7 +50,7 @@ class VanshiApp {
     this.recapCtrl = null;
     this.lastRoomPhase = null;
 
-    loadProfile();
+    const prof = loadProfile();
     this.client = new GameClient((snap) => this.onRoomUpdate(snap));
 
     this.renderShell();
@@ -60,6 +61,30 @@ class VanshiApp {
     if (joinCode) {
       openPlayActionModal(this, joinCode);
     }
+
+    // Silent background check for newer app versions on launch & resume
+    if (prof.prefs?.autoCheckUpdates !== false) {
+      setTimeout(() => {
+        checkForUpdates(this, { manual: false, autoLaunch: true });
+      }, 1500);
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      const p = loadProfile();
+      if (p.prefs?.autoCheckUpdates === false) return;
+      const last = Number(p.prefs?.lastUpdateCheck) || 0;
+      if (Date.now() - last > 30 * 60 * 1000) {
+        checkForUpdates(this, { manual: false, autoLaunch: true });
+      }
+    });
+  }
+
+  checkUpdates(manual = true) {
+    return checkForUpdates(this, { manual, autoLaunch: true });
+  }
+
+  openUpdateSheet() {
+    openUpdateModal(this, { autoStart: false });
   }
 
   setThemeMode(mode) {
@@ -163,6 +188,7 @@ class VanshiApp {
 
   renderShell(opts = {}) {
     const hasActiveRound = this.client.code && this.client.snap && this.client.snap.status !== "ended";
+    const hasUpdate = getUpdateState().status === "available";
     const animClass = opts.skipAnim ? "" : " page-enter";
     this.root.innerHTML = `
       <div id="page-slot" class="${animClass.trim()}"></div>
@@ -181,13 +207,16 @@ class VanshiApp {
           : ""
       }
       <nav class="tabbar" aria-label="Primary navigation">${TABS.map(
-        (t) => `
-          <button type="button" class="tabbar-item${this.activeTab === t.id ? " is-active" : ""}" data-tab="${t.id}">
-            ${t.badge ? `<span class="tabbar-badge">${t.badge}</span>` : ""}
-            ${tabIcon(t.id, this.activeTab === t.id)}
-            <span class="tabbar-label">${t.label}</span>
-          </button>
-        `
+        (t) => {
+          const badgeTxt = t.id === "profile" && hasUpdate ? "UP" : t.badge;
+          return `
+            <button type="button" class="tabbar-item${this.activeTab === t.id ? " is-active" : ""}" data-tab="${t.id}">
+              ${badgeTxt ? `<span class="tabbar-badge">${badgeTxt}</span>` : ""}
+              ${tabIcon(t.id, this.activeTab === t.id)}
+              <span class="tabbar-label">${t.label}</span>
+            </button>
+          `;
+        }
       ).join("")}</nav>
     `;
 

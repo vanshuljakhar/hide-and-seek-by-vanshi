@@ -1451,13 +1451,56 @@ class VanshiHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
+    def _version_payload(self) -> dict[str, Any]:
+        apk_file = PUBLIC_DIR / "HideAndSeekByVanshi.apk"
+        apk_size = apk_file.stat().st_size if apk_file.is_file() else 0
+        return {
+            "ok": True,
+            "app": "Hide and Seek by Vanshi",
+            "versionCode": 7,
+            "versionName": "4.1.0",
+            "apkUrl": "/HideAndSeekByVanshi.apk",
+            "apkSize": apk_size,
+            "notes": [
+                "Auto-Update toggle & live background version checker",
+                "1-tap in-app Android APK downloader & native installer",
+                "Apple Music Liquid Glass · Matte Black AMOLED & Apple Light UI",
+            ],
+            "releasedAt": "2026-12-13",
+        }
+
+    def do_HEAD(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        rel = parsed.path.lstrip("/")
+        if not rel or rel.endswith("/"):
+            rel = "index.html"
+        target = (PUBLIC_DIR / rel).resolve()
+        if not str(target).startswith(str(PUBLIC_DIR.resolve())) or not target.is_file():
+            self.send_response(HTTPStatus.NOT_FOUND)
+            self._send_cors()
+            self.end_headers()
+            return
+        ctype, _ = mimetypes.guess_type(str(target))
+        if not ctype:
+            ctype = "application/vnd.android.package-archive" if target.suffix.lower() == ".apk" else "application/octet-stream"
+        self.send_response(HTTPStatus.OK)
+        self._send_cors()
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(target.stat().st_size))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/health":
-            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "version": "4.0", "rooms": len(HUB.rooms)})
+            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "version": "4.1.0", "versionCode": 7, "rooms": len(HUB.rooms)})
+            return
+
+        if path == "/api/version":
+            self._send_json(self._version_payload())
             return
 
         if path.startswith("/api/rooms/"):
