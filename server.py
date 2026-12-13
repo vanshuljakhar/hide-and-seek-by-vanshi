@@ -1457,13 +1457,14 @@ class VanshiHandler(BaseHTTPRequestHandler):
         return {
             "ok": True,
             "app": "Hide and Seek by Vanshi",
-            "versionCode": 7,
-            "versionName": "4.1.0",
+            "versionCode": 8,
+            "versionName": "4.1.1",
             "apkUrl": "/HideAndSeekByVanshi.apk",
             "apkSize": apk_size,
             "notes": [
-                "Auto-Update toggle & live background version checker",
-                "1-tap in-app Android APK downloader & native installer",
+                "Smart 60s cold-start auto-wake & retry for 24/7 update checks",
+                "Cache-busting instant UI refresh across web & Android",
+                "Auto-Update toggle + 1-tap native Android APK installer",
                 "Apple Music Liquid Glass · Matte Black AMOLED & Apple Light UI",
             ],
             "releasedAt": "2026-12-13",
@@ -1496,7 +1497,7 @@ class VanshiHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/health":
-            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "version": "4.1.0", "versionCode": 7, "rooms": len(HUB.rooms)})
+            self._send_json({"ok": True, "app": "Hide and Seek by Vanshi", "version": "4.1.1", "versionCode": 8, "rooms": len(HUB.rooms)})
             return
 
         if path == "/api/version":

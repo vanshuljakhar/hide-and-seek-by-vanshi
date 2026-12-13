@@ -219,8 +219,8 @@ public class MainActivity extends Activity {
             try {
                 URL url = new URL(apkUrl);
                 conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(15_000);
-                conn.setReadTimeout(30_000);
+                conn.setConnectTimeout(60_000);
+                conn.setReadTimeout(60_000);
                 conn.setInstanceFollowRedirects(true);
                 conn.setRequestProperty("User-Agent", "HideAndSeekByVanshi-Updater");
                 int code = conn.getResponseCode();

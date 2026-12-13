@@ -3,8 +3,8 @@
 import { loadProfile, updateProfile } from "./storage.js";
 import { playTap, playUnlock } from "./audio.js";
 
-export const CLIENT_VERSION_CODE = 7;
-export const CLIENT_VERSION_NAME = "4.1.0";
+export const CLIENT_VERSION_CODE = 8;
+export const CLIENT_VERSION_NAME = "4.1.1";
 const PERMANENT_SERVER_URL = "https://hide-and-seek-by-vanshi.onrender.com";
 
 const state = {
@@ -96,6 +96,46 @@ if (typeof window !== "undefined") {
   };
 }
 
+async function fetchVersionWithWake(origin, manual, app) {
+  let wakeNotified = false;
+  const wakeTip = setTimeout(() => {
+    wakeNotified = true;
+    state.detail = "Waking live server (~25s)…";
+    notify();
+    if (manual && app) app.toast("Waking live server… hang tight (~25s)!");
+  }, 4000);
+
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 55000) : null;
+      try {
+        const res = await fetch(`${origin}/api/version?t=${Date.now()}`, {
+          cache: "no-store",
+          signal: controller ? controller.signal : undefined,
+        });
+        if (timer) clearTimeout(timer);
+        if (res.ok) return await res.json();
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 3500));
+          continue;
+        }
+        throw new Error(`HTTP ${res.status}`);
+      } catch (e) {
+        if (timer) clearTimeout(timer);
+        if (attempt === 0 && !wakeNotified) {
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
+        throw e;
+      }
+    }
+    throw new Error("Could not reach server");
+  } finally {
+    clearTimeout(wakeTip);
+  }
+}
+
 export async function checkForUpdates(app, { manual = false, autoLaunch = true } = {}) {
   const current = getInstalledVersion();
   state.current = current;
@@ -105,15 +145,7 @@ export async function checkForUpdates(app, { manual = false, autoLaunch = true }
 
   const origin = getUpdateServerOrigin();
   try {
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
-    const res = await fetch(`${origin}/api/version?t=${Date.now()}`, {
-      cache: "no-store",
-      signal: controller ? controller.signal : undefined,
-    });
-    if (timer) clearTimeout(timer);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const remote = await res.json();
+    const remote = await fetchVersionWithWake(origin, manual, app);
     const now = Date.now();
     state.remote = remote;
     state.lastCheckedAt = now;
@@ -160,7 +192,7 @@ export async function checkForUpdates(app, { manual = false, autoLaunch = true }
     state.detail = "Could not reach update server right now";
     notify();
     if (manual && app) {
-      app.toast("Couldn't reach server (it may be waking up — try again in 10s)", "warn");
+      app.toast("Server timed out — please check your internet and try again", "warn");
     }
     return { hasUpdate: false, error: err?.message || "Network error" };
   }
